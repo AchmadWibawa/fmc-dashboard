@@ -1,0 +1,20 @@
+# Kredensial lokal / server (lihat config/db.local.example.php)
+config/db.local.php
+.env
+
+# Log, backup & hasil export
+*.log
+logs/
+backup/
+*.bak
+*.sql.gz
+/exports/
+*.xlsx
+
+# Editor & sistem operasi
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini
+.DS_Store

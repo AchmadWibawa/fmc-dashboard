@@ -1,0 +1,4 @@
+# Normalisasi akhir baris (file campuran LF/CRLF) agar diff tetap bersih
+* text=auto
+*.png binary
+*.jpg binary
