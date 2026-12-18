@@ -108,6 +108,24 @@
             <div class="lg:col-span-8 space-y-4">
                 <div class="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
                     <div id="map"></div>
+                    <!-- Riwayat rute unit terpilih -->
+                    <div class="p-3 border-t border-slate-700 space-y-2">
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <span class="font-semibold text-slate-200">Riwayat Rute</span>
+                            <input type="date" id="trackDate" value="<?= date('Y-m-d') ?>" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1">
+                            <input type="time" id="trackFrom" value="00:00" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1">
+                            <span class="text-slate-400">s/d</span>
+                            <input type="time" id="trackTo" value="23:59" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1">
+                            <select id="trackColorBy" title="Warna garis" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1">
+                                <option value="STATUS">Warna: Status</option>
+                                <option value="SPEED">Warna: Kecepatan</option>
+                            </select>
+                            <button type="button" onclick="showTrack()" class="bg-sky-600 hover:bg-sky-500 text-white font-medium px-3 py-1 rounded-lg">Tampilkan Rute</button>
+                            <button type="button" id="trackClear" onclick="clearTrack()" class="hidden bg-slate-700 hover:bg-slate-600 px-3 py-1 rounded-lg">Hapus</button>
+                        </div>
+                        <div id="trackInfo" class="text-xs text-slate-300">Pilih unit, tanggal, dan jam, lalu klik Tampilkan Rute.</div>
+                        <div id="trackLegend" class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400"></div>
+                    </div>
                 </div>
 
                 <!-- Kartu Status & Durasi Jam Kerja Unit Terpilih -->
@@ -466,7 +484,7 @@
         </div>
     </div>
 
-    <?php foreach (['common', 'dashboard', 'timesheet', 'hm', 'devices', 'main'] as $js): ?>
+    <?php foreach (['common', 'dashboard', 'track', 'timesheet', 'hm', 'devices', 'main'] as $js): ?>
     <script src="assets/js/<?= $js ?>.js?v=<?= filemtime(__DIR__ . "/assets/js/$js.js") ?>"></script>
     <?php endforeach; ?>
 </body>

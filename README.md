@@ -11,6 +11,7 @@ index.php                 Halaman dashboard (HTML saja)
 assets/js/
   common.js               Helper umum (format jam, modal, request API)
   dashboard.js            Peta, daftar unit, panel detail, rekap harian, pengaturan
+  track.js                Riwayat rute unit di peta
   timesheet.js            Tabel timesheet, filter, pagination, ACC, koreksi SPV, PDF/Excel
   hm.js                   Kalibrasi / reset / riwayat HM
   devices.js              QR barcode, scan check-in/out, tambah/edit/hapus unit
@@ -22,10 +23,12 @@ api/
   settings.php            Jam kerja, toleransi check-out, zona waktu
   timesheet_print.php     Laporan cetak / PDF
   timesheet_export.php    Laporan Excel (.xlsx)
+  track.php               Riwayat rute unit (posisi, titik berhenti, jarak)
   geocode.php             Alamat dari koordinat (dengan cache)
 lib/
   ops.php                 Logika inti: HM, engine hours, status kerja, sesi, timesheet, hitung ulang data terlambat, session guard
   ingest.php              Parsing paket FMC920 & penyimpanan record
+  track.php               Penyusunan rute: saring GPS, titik berhenti, jarak tempuh
   timezone.php            Zona waktu WIB / WITA / WIT
   timesheet_report.php    Data laporan (dipakai bersama oleh PDF & Excel)
   xlsx.php                Penulis file .xlsx tanpa library tambahan

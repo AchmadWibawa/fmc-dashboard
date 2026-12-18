@@ -4,9 +4,14 @@ var map = null;
 try {
     if (window.L) {
         map = L.map("map").setView([-7.4478, 112.7183], 12);
-        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-            attribution: "OpenStreetMap contributors"
+        var streetTiles = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            attribution: "OpenStreetMap contributors", maxZoom: 19
         }).addTo(map);
+        // Foto satelit: berguna di site tambang yang jalannya tidak ada di peta biasa
+        var satelliteTiles = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+            attribution: "Tiles &copy; Esri", maxZoom: 19, maxNativeZoom: 17
+        });
+        L.control.layers({ "Peta": streetTiles, "Satelit": satelliteTiles }, null, { collapsed: false }).addTo(map);
     }
 } catch (err) {
     console.error("Map init error:", err);
@@ -263,6 +268,7 @@ function renderDeviceList(devices) {
         var card = document.createElement("div");
         card.className = "p-3 rounded-lg border cursor-pointer transition " + (isSelected ? "bg-slate-700/80 border-emerald-500" : "bg-slate-900/70 border-slate-700 hover:border-slate-500");
         card.onclick = function() {
+            if (trackDeviceId !== null && trackDeviceId !== dev.id) clearTrack();   // rute milik unit lain
             selectedDeviceId = dev.id;
             renderDeviceList(cachedDevices);
             updateDetailPanel(dev, true);

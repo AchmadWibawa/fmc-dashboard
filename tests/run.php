@@ -9,6 +9,7 @@ date_default_timezone_set('Asia/Jakarta');
 require __DIR__ . '/../lib/ops.php';
 require __DIR__ . '/../lib/xlsx.php';
 require __DIR__ . '/../lib/timesheet_report.php';
+require __DIR__ . '/../lib/track.php';
 
 $ok = 0;
 $bad = 0;
@@ -99,6 +100,30 @@ check('header di-freeze', str_contains($s1, 'state="frozen"'), true);
 check('autofilter', str_contains($s1, '<autoFilter ref="A1:B3"/>'), true);
 check('nama sheet dibersihkan', str_contains($entries['xl/workbook.xml']['data'], 'name="Data Uji 1"'), true);
 check('ZIP ditutup end-of-central-directory', substr($bin, -22, 4), "PK\x05\x06");
+
+// ─────────────────────────────────────────────
+group('Riwayat rute (buildTrack)');
+// posisi dalam meter ke utara dari titik awal
+$g = fn(int $sec, float $m, string $st = 'WORK', int $spd = 0, int $sat = 12) =>
+    ['ts' => $t + $sec, 'lat' => -7.48 + $m / 111194.93, 'lng' => 112.71, 'speed' => $spd, 'sat' => $sat, 'status' => $st];
+check('tanpa data', buildTrack([])['summary']['distance_m'], 0);
+$r = buildTrack([$g(0, 0), $g(10, 100, 'WORK', 36), $g(20, 200, 'WORK', 40)]);
+check('jarak 200 m', $r['summary']['distance_m'], 200);
+check('kecepatan ruas 36 km/j', $r['points'][1]['kmh'], 36);
+check('kecepatan tertinggi', $r['summary']['max_kmh'], 40);
+$r = buildTrack([$g(0, 0, 'OFF'), $g(60, 8, 'OFF'), $g(120, 30, 'OFF'), $g(180, 5, 'OFF'), $g(240, 0, 'OFF')]);
+check('GPS bergeser saat mesin mati tidak menambah jarak', $r['summary']['distance_m'], 0);
+check('terbaca 1 titik berhenti 4 menit', [count($r['stops']), $r['stops'][0]['to'] - $r['stops'][0]['from'], $r['stops'][0]['on']], [1, 240, 0]);
+$r = buildTrack([$g(0, 0, 'IDLE'), $g(100, 0, 'IDLE'), $g(200, 0, 'OFF'), $g(300, 0, 'OFF'), $g(310, 100, 'WORK')]);
+check('lama mesin hidup saat berhenti', [$r['stops'][0]['to'] - $r['stops'][0]['from'], $r['stops'][0]['on']], [300, 200]);
+$r = buildTrack([$g(0, 0), $g(10, 5000), $g(20, 100), $g(30, 200)]);
+check('satu titik melompat dibuang', [$r['summary']['distance_m'], $r['summary']['dropped']], [200, 1]);
+$r = buildTrack([$g(0, 0), $g(10, 50000), $g(20, 50100), $g(30, 50200), $g(40, 50300)]);
+check('posisi awal yang salah tidak membuang sisa rute', [count($r['points']), $r['summary']['distance_m']], [5, 300]);
+$r = buildTrack([$g(0, 0), $g(10, 900, 'WORK', 0, 0), $g(20, 100)]);
+check('tanpa fix satelit diabaikan', $r['summary']['distance_m'], 100);
+$r = buildTrack([$g(0, 0), $g(3600, 2000), $g(3610, 2100)]);
+check('jeda data: jarak dipisah', [$r['summary']['distance_m'], $r['summary']['gap_distance_m'], $r['points'][1]['gap']], [100, 2000, true]);
 
 echo "\n$ok lulus, $bad gagal\n";
 exit($bad ? 1 : 0);
