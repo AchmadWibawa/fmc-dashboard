@@ -1,7 +1,7 @@
 <?php
 /**
  * Logika bersama HM & sesi operator.
- * Dipakai oleh: server/listener.php, server/session_guard.php, server/backfill_hm.php, api/operations.php
+ * Dipakai oleh: lib/ingest.php, server/*.php, api/operations.php, api/settings.php, api/devices.php
  */
 
 const OPS_STATUS_GAP_SEC     = 600;      // status telemetri dianggap berlaku maks 10 menit sejak record terakhir
@@ -9,6 +9,7 @@ const OPS_VIOLATION_STALE    = 1800;     // pelanggaran tanpa data 30 menit → 
 const OPS_OVERTIME_MAX_SEC   = 4 * 3600; // check-in di luar jam shift: batas sesi sebelum ditutup otomatis
 const OPS_HM_TOLERANCE_SEC   = 900;      // selisih HM vs durasi mesin hidup yang masih diterima
 const OPS_HM_TOLERANCE_RATIO = 0.2;
+const OPS_RECALC_QUIET_SEC   = 60;       // hitung ulang setelah kiriman data terlambat berhenti selama ini
 
 /**
  * HM unit = I/O 449 (Ignition On Counter) + offset kalibrasi.
@@ -62,7 +63,7 @@ function logHmEvent(PDO $pdo, int $deviceId, int $hmSec, string $reason, string 
 /**
  * Status unit dari satu record AVL.
  *  Ignition (I/O 239) = sumber ignition di configurator → DIN1 ke alternator (D+/L): ON hanya saat mesin hidup.
- *  Sumber kerja ($workSource):
+ *  Sumber kerja ($workSource, dipilih per unit di devices.work_source):
  *   - MOVEMENT : I/O 240 Movement dari akselerometer bawaan FMC920 (default)
  *   - DIN2     : I/O 2 dari pressure switch hidrolik (AIN1 dikonfigurasi sebagai DIN2);
  *                bila record tidak membawa I/O 2, kembali ke MOVEMENT
@@ -87,7 +88,7 @@ const OPS_WORK_SOURCES = ['MOVEMENT', 'DIN2'];
 
 function opsSettings(PDO $pdo): array
 {
-    $s = ['work_start' => '08:00', 'work_end' => '16:00', 'checkout_grace_min' => '60', 'work_source' => 'MOVEMENT'];
+    $s = ['work_start' => '08:00', 'work_end' => '16:00', 'checkout_grace_min' => '60', 'timezone' => APP_TIMEZONE_DEFAULT];
     foreach ($pdo->query("SELECT setting_key, setting_value FROM app_settings")->fetchAll() as $r) {
         $s[$r['setting_key']] = $r['setting_value'];
     }
@@ -115,17 +116,43 @@ function deviceHmNow(PDO $pdo, int $deviceId): int
     return (int)$st->fetchColumn();
 }
 
-/** HM kumulatif unit pada waktu tertentu (record terakhir sebelum/sama dengan waktu itu) */
-function hmAt(PDO $pdo, int $deviceId, string $at): int
+/**
+ * HM kumulatif unit pada waktu tertentu: record terakhir sebelum/sama dengan waktu itu,
+ * atau angka kalibrasi manual bila kalibrasi dilakukan sesudah record tersebut. null = belum ada data.
+ */
+function hmAt(PDO $pdo, int $deviceId, string $at): ?int
 {
     $st = $pdo->prepare("
-        SELECT hm_total_sec FROM telemetry_logs
+        SELECT hm_total_sec, gps_time FROM telemetry_logs
         WHERE device_id = ? AND gps_time <= ? AND hm_total_sec IS NOT NULL
-        ORDER BY gps_time DESC, id DESC LIMIT 1
+        ORDER BY gps_time DESC, hm_total_sec DESC LIMIT 1
     ");
     $st->execute([$deviceId, $at]);
-    $v = $st->fetchColumn();
-    return $v === false ? deviceHmNow($pdo, $deviceId) : (int)$v;
+    $row = $st->fetch();
+
+    $st = $pdo->prepare("
+        SELECT hm_after_sec FROM hm_adjustments
+        WHERE device_id = ? AND adjusted_by <> 'SISTEM' AND adjusted_at <= ? AND adjusted_at > ?
+        ORDER BY adjusted_at DESC, id DESC LIMIT 1
+    ");
+    $st->execute([$deviceId, $at, $row ? $row['gps_time'] : '1000-01-01 00:00:00']);
+    $adj = $st->fetchColumn();
+    if ($adj !== false) return (int)$adj;
+    return $row ? (int)$row['hm_total_sec'] : null;
+}
+
+/** HM awal & akhir sebuah rentang. $fallback dipakai bila belum ada telemetri sama sekali. */
+function hmRange(PDO $pdo, int $deviceId, string $from, string $to, int $fallback): array
+{
+    $start = hmAt($pdo, $deviceId, $from);
+    if ($start === null) { // unit baru: data pertama masuk sesudah rentang dimulai
+        $st = $pdo->prepare("SELECT hm_total_sec FROM telemetry_logs WHERE device_id = ? AND gps_time BETWEEN ? AND ? AND hm_total_sec IS NOT NULL
+                             ORDER BY gps_time ASC, hm_total_sec ASC LIMIT 1");
+        $st->execute([$deviceId, $from, $to]);
+        $v = $st->fetchColumn();
+        $start = $v === false ? $fallback : (int)$v;
+    }
+    return [$start, max($start, hmAt($pdo, $deviceId, $to) ?? $start)];
 }
 
 /** Durasi WORK & IDLE dari status telemetri dalam rentang waktu */
@@ -155,28 +182,52 @@ function telemetryStats(PDO $pdo, int $deviceId, string $from, string $to): arra
 }
 
 /**
- * Terbitkan timesheet untuk satu sesi. $checkOutAt = null berarti operator tidak check-out.
- * Status VALID otomatis diturunkan ke BLOCKED_HM bila HM tidak sesuai durasi mesin hidup.
+ * Apakah data device sudah mencakup sampai $endTs? Ya bila ada record pada/sesudah waktu itu,
+ * atau mesin sudah OFF pada record terakhir yang masih baru (OFF: HM & Work/Idle tidak bertambah lagi).
  */
-function issueTimesheet(PDO $pdo, array $sess, string $endAt, ?string $checkOutAt, int $hmEnd, string $valStatus, string $valNote): array
+function dataCovers(?int $lastTs, ?string $lastStatus, int $endTs): bool
+{
+    if ($lastTs === null) return false;
+    return $lastTs >= $endTs || ($lastStatus === 'OFF' && $endTs - $lastTs <= OPS_STATUS_GAP_SEC);
+}
+
+/** null = data sudah lengkap sampai $endAt; selain itu keterangan kenapa harus menunggu */
+function missingDataNote(PDO $pdo, int $deviceId, string $endAt): ?string
+{
+    $st = $pdo->prepare("SELECT gps_time, status_label FROM telemetry_logs WHERE device_id = ? ORDER BY gps_time DESC, id DESC LIMIT 1");
+    $st->execute([$deviceId]);
+    $last = $st->fetch() ?: null;
+    if (dataCovers($last ? strtotime($last['gps_time']) : null, $last['status_label'] ?? null, strtotime($endAt))) return null;
+    return ($last ? "Data device baru sampai {$last['gps_time']}" : 'Device belum pernah mengirim data')
+        . '. HM/Work/Idle dihitung ulang otomatis setelah data masuk.';
+}
+
+/** Validasi timesheet yang check-in & check-out-nya lengkap. Return [status, catatan] */
+function evaluateTimesheet(int $hmDelta, int $engineOn, ?string $missing): array
+{
+    if ($missing !== null) return ['WAITING_DATA', $missing];
+    $diff = abs($hmDelta - $engineOn);
+    if ($diff > OPS_HM_TOLERANCE_SEC && $diff > OPS_HM_TOLERANCE_RATIO * max($hmDelta, $engineOn)) {
+        return ['BLOCKED_HM', sprintf('HM unit (+%.2f j) tidak sesuai durasi mesin hidup telemetri (%.2f j)', $hmDelta / 3600, $engineOn / 3600)];
+    }
+    return ['VALID', 'Sesi lengkap & HM terverifikasi'];
+}
+
+/**
+ * Terbitkan timesheet untuk satu sesi. $checkOutAt = null berarti operator tidak check-out.
+ * $blocked = [status, catatan] untuk sesi terblokir; null = sesi lengkap, divalidasi dari HM & data device.
+ */
+function issueTimesheet(PDO $pdo, array $sess, string $endAt, ?string $checkOutAt, ?array $blocked = null): array
 {
     $dId = (int)$sess['device_id'];
-    $hmStart = (int)($sess['hm_start_sec'] ?? 0);
-    if ($hmEnd < $hmStart) $hmEnd = $hmStart;
+    [$hmStart, $hmEnd] = hmRange($pdo, $dId, $sess['check_in_at'], $endAt, (int)($sess['hm_start_sec'] ?? 0));
     $hmDelta = $hmEnd - $hmStart;
     $stats = telemetryStats($pdo, $dId, $sess['check_in_at'], $endAt);
-    $engineOn = $stats['work_sec'] + $stats['idle_sec'];
+    [$valStatus, $valNote] = $blocked
+        ?? evaluateTimesheet($hmDelta, $stats['work_sec'] + $stats['idle_sec'], missingDataNote($pdo, $dId, $endAt));
 
-    if ($valStatus === 'VALID') {
-        $diff = abs($hmDelta - $engineOn);
-        if ($diff > OPS_HM_TOLERANCE_SEC && $diff > OPS_HM_TOLERANCE_RATIO * max($hmDelta, $engineOn)) {
-            $valStatus = 'BLOCKED_HM';
-            $valNote = sprintf('HM unit (+%.2f j) tidak sesuai durasi mesin hidup telemetri (%.2f j)', $hmDelta / 3600, $engineOn / 3600);
-        }
-    }
-
-    $pdo->prepare("UPDATE operator_sessions SET hm_end_sec = ?, work_sec = ?, idle_sec = ? WHERE id = ?")
-        ->execute([$hmEnd, $stats['work_sec'], $stats['idle_sec'], $sess['id']]);
+    $pdo->prepare("UPDATE operator_sessions SET hm_start_sec = ?, hm_end_sec = ?, work_sec = ?, idle_sec = ? WHERE id = ?")
+        ->execute([$hmStart, $hmEnd, $stats['work_sec'], $stats['idle_sec'], $sess['id']]);
 
     $pdo->prepare("
         INSERT INTO timesheets
@@ -194,15 +245,65 @@ function issueTimesheet(PDO $pdo, array $sess, string $endAt, ?string $checkOutA
             'validation_status' => $valStatus, 'validation_note' => $valNote];
 }
 
+/** Hitung ulang angka & validasi satu timesheet DRAFT dari telemetri terbaru. Yang sudah di-ACC tidak disentuh. */
+function refreshDraftTimesheet(PDO $pdo, int $timesheetId): void
+{
+    $st = $pdo->prepare("
+        SELECT t.*, s.check_in_at AS s_in, s.check_out_at AS s_out, s.hm_start_sec AS s_hm
+        FROM timesheets t JOIN operator_sessions s ON s.id = t.session_id
+        WHERE t.id = ? AND t.approval_status = 'DRAFT' FOR UPDATE
+    ");
+    $st->execute([$timesheetId]);
+    $t = $st->fetch();
+    $end = $t ? ($t['check_out_at'] ?? $t['s_out']) : null;
+    if (!$end) return;
+    $dId = (int)$t['device_id'];
+
+    [$hmStart, $hmEnd] = hmRange($pdo, $dId, $t['check_in_at'], $end, (int)$t['hm_start_sec']);
+    $stats = telemetryStats($pdo, $dId, $t['check_in_at'], $end);
+    $status = $t['validation_status'];
+    $note = $t['validation_note'];
+
+    if (in_array($status, ['VALID', 'BLOCKED_HM', 'WAITING_DATA'], true)) {
+        $missing = missingDataNote($pdo, $dId, $end);
+        if ($t['original_validation_status'] !== null) {
+            // Sudah dikoreksi SPV: keputusan & catatannya dipertahankan, hanya menunggu datanya lengkap
+            if ($status === 'WAITING_DATA' && $missing === null) $status = 'VALID';
+        } else {
+            [$status, $newNote] = evaluateTimesheet($hmEnd - $hmStart, $stats['work_sec'] + $stats['idle_sec'], $missing);
+            // Catatan penggabungan pra-scan tetap disimpan selama timesheet-nya valid
+            if ($status !== 'VALID' || $t['corrected_at'] === null) $note = $newNote;
+        }
+    }
+    $pdo->prepare("UPDATE timesheets SET hm_start_sec = ?, hm_end_sec = ?, hm_delta_sec = ?, work_sec = ?, idle_sec = ?, validation_status = ?, validation_note = ? WHERE id = ?")
+        ->execute([$hmStart, $hmEnd, $hmEnd - $hmStart, $stats['work_sec'], $stats['idle_sec'], $status, $note, $timesheetId]);
+
+    // Angka sesi memakai rentang scan aslinya (bisa berbeda dari timesheet gabungan / koreksi)
+    [$sStart, $sEnd] = hmRange($pdo, $dId, $t['s_in'], $t['s_out'], (int)$t['s_hm']);
+    $sStats = telemetryStats($pdo, $dId, $t['s_in'], $t['s_out']);
+    $pdo->prepare("UPDATE operator_sessions SET hm_start_sec = ?, hm_end_sec = ?, work_sec = ?, idle_sec = ? WHERE id = ?")
+        ->execute([$sStart, $sEnd, $sStats['work_sec'], $sStats['idle_sec'], $t['session_id']]);
+}
+
 /** Tutup interval pemakaian tanpa check-in & terbitkan timesheet terblokir */
-function closeViolation(PDO $pdo, array $viol, string $endAt, ?int $hmEnd = null): void
+function closeViolation(PDO $pdo, array $viol, string $endAt): void
 {
     if (strtotime($endAt) < strtotime($viol['check_in_at'])) $endAt = $viol['check_in_at'];
-    $hmEnd = $hmEnd ?? hmAt($pdo, (int)$viol['device_id'], $endAt);
     $pdo->prepare("UPDATE operator_sessions SET check_out_at = ? WHERE id = ? AND check_out_at IS NULL")
         ->execute([$endAt, $viol['id']]);
-    issueTimesheet($pdo, $viol, $endAt, $endAt, $hmEnd, 'BLOCKED_NO_CHECKIN',
-        'Unit dioperasikan tanpa Check-In barcode (' . $viol['check_in_at'] . ' s/d ' . $endAt . ')');
+    issueTimesheet($pdo, $viol, $endAt, $endAt, ['BLOCKED_NO_CHECKIN',
+        'Unit dioperasikan tanpa Check-In barcode (' . $viol['check_in_at'] . ' s/d ' . $endAt . ')']);
+}
+
+/** Buka interval pemakaian tanpa check-in. Return baris sesinya. */
+function startViolation(PDO $pdo, int $deviceId, string $at, int $hmSec): array
+{
+    $pdo->prepare("
+        INSERT INTO operator_sessions (device_id, operator_code, operator_name, check_in_at, hm_start_sec, status, notes)
+        VALUES (?, 'UNASSIGNED', 'Tanpa Check-In Barcode', ?, ?, 'UNASSIGNED_VIOLATION', 'Terdeteksi unit aktif tanpa sesi check-in')
+    ")->execute([$deviceId, $at, $hmSec]);
+    return ['id' => (int)$pdo->lastInsertId(), 'device_id' => $deviceId, 'operator_code' => 'UNASSIGNED',
+            'operator_name' => 'Tanpa Check-In Barcode', 'check_in_at' => $at, 'hm_start_sec' => $hmSec];
 }
 
 /** Sesi pelanggaran yang masih terbuka pada unit */
@@ -216,33 +317,326 @@ function openViolation(PDO $pdo, int $deviceId, bool $lock = false): ?array
     return $st->fetch() ?: null;
 }
 
+/** Rentang [mulai, selesai|null] sesi operator (bukan pelanggaran) yang menyentuh waktu >= $from */
+function operatorCovers(PDO $pdo, int $deviceId, string $from): array
+{
+    $st = $pdo->prepare("SELECT check_in_at, check_out_at FROM operator_sessions
+                         WHERE device_id = ? AND status <> 'UNASSIGNED_VIOLATION' AND (check_out_at IS NULL OR check_out_at >= ?)");
+    $st->execute([$deviceId, $from]);
+    return array_map(fn($r) => [strtotime($r['check_in_at']), $r['check_out_at'] ? strtotime($r['check_out_at']) : null], $st->fetchAll());
+}
+
+function isCovered(array $covers, int $ts): bool
+{
+    foreach ($covers as [$in, $out]) {
+        if ($in <= $ts && ($out === null || $out >= $ts)) return true;
+    }
+    return false;
+}
+
+/** Awal sesi operator pertama dalam ($after, $until], null bila tidak ada */
+function firstCoverStart(array $covers, int $after, int $until): ?int
+{
+    $starts = array_filter(array_column($covers, 0), fn($in) => $in > $after && $in <= $until);
+    return $starts ? min($starts) : null;
+}
+
+/**
+ * Interval pemakaian tanpa check-in dari deretan record. Penentunya jam kejadian (gps_time), bukan jam data diterima.
+ * $points = [[ts, status], ...] urut waktu; $covers = rentang sesi operator.
+ * Return [[mulai, selesai|null], ...]; selesai null = masih berjalan pada record terakhir.
+ */
+function violationIntervals(array $points, array $covers): array
+{
+    $out = [];
+    $open = null;
+    $prev = null;
+    foreach ($points as [$ts, $status]) {
+        $on = $status !== 'OFF';
+        if ($open !== null) {
+            $ends = [];
+            if ($ts - $prev > OPS_VIOLATION_STALE) $ends[] = $prev;
+            if (($c = firstCoverStart($covers, $open, $ts)) !== null) $ends[] = $c;
+            if (!$on) $ends[] = $ts;
+            if ($ends) {
+                $out[] = [$open, min($ends)];
+                $open = null;
+            }
+        }
+        if ($open === null && $on && !isCovered($covers, $ts)) $open = $ts;
+        $prev = $ts;
+    }
+    if ($open !== null) $out[] = [$open, null];
+    return $out;
+}
+
+/** Tandai unit untuk dihitung ulang mulai $from (dikerjakan runSessionGuard setelah kiriman data tenang) */
+function markRecalc(PDO $pdo, int $deviceId, string $from): void
+{
+    $pdo->prepare("UPDATE devices SET recalc_from = LEAST(COALESCE(recalc_from, ?), ?), recalc_marked_at = NOW() WHERE id = ?")
+        ->execute([$from, $from, $deviceId]);
+}
+
+/** Ada data terlambat yang belum selesai dihitung & menyentuh rentang sampai $endAt? */
+function recalcPending(PDO $pdo, int $deviceId, ?string $endAt): bool
+{
+    $st = $pdo->prepare("SELECT recalc_from FROM devices WHERE id = ?");
+    $st->execute([$deviceId]);
+    $from = $st->fetchColumn();
+    return $from && ($endAt === null || $from <= $endAt);
+}
+
+/**
+ * Hitung ulang HM & engine hours per record sesuai urutan waktu kejadian, mulai $from (null = semua data).
+ * Kalibrasi manual diterapkan pada waktunya; event otomatis (SISTEM) dibuat ulang.
+ * Return ['records' => jumlah, 'events' => jumlah event, 'hm' => HM terakhir]
+ */
+function rebuildHm(PDO $pdo, int $deviceId, ?string $from = null): array
+{
+    $total = 0;
+    $lastCounter = null;
+    $lastTs = null;
+    $lastIgn = null;
+    $prev = null;
+    $since = '1000-01-01 00:00:00';
+
+    if ($from !== null) {
+        // Lanjutkan dari record terakhir sebelum $from yang HM-nya sudah dihitung
+        $q = $pdo->prepare("SELECT gps_time, hm_total_sec FROM telemetry_logs WHERE device_id = ? AND gps_time < ? AND hm_total_sec IS NOT NULL
+                            ORDER BY gps_time DESC, hm_total_sec DESC LIMIT 1");
+        $q->execute([$deviceId, $from]);
+        if ($seed = $q->fetch()) {
+            $since = $seed['gps_time'];
+            $total = (int)$seed['hm_total_sec'];
+            $pdo->prepare("UPDATE telemetry_logs SET hm_total_sec = ? WHERE device_id = ? AND gps_time = ? AND hm_total_sec IS NULL")
+                ->execute([$total, $deviceId, $since]);
+            $q = $pdo->prepare("SELECT ignition_counter_sec FROM telemetry_logs WHERE device_id = ? AND gps_time <= ? AND ignition_counter_sec IS NOT NULL
+                                ORDER BY gps_time DESC, ignition_counter_sec DESC LIMIT 1");
+            $q->execute([$deviceId, $since]);
+            $v = $q->fetchColumn();
+            $lastCounter = $v === false ? null : (int)$v;
+            $q = $pdo->prepare("SELECT gps_time, status_label, engine_hours_sec, ignition FROM telemetry_logs WHERE device_id = ? AND gps_time = ?
+                                ORDER BY ignition_counter_sec DESC, id DESC LIMIT 1");
+            $q->execute([$deviceId, $since]);
+            $prev = $q->fetch();
+            $lastTs = strtotime($since);
+            $lastIgn = (int)$prev['ignition'];
+        }
+    }
+
+    $pdo->prepare("DELETE FROM hm_adjustments WHERE device_id = ? AND adjusted_by = 'SISTEM' AND adjusted_at > ?")->execute([$deviceId, $since]);
+    $q = $pdo->prepare("SELECT adjusted_at, hm_after_sec, reason LIKE 'RESET KALIBRASI%' AS is_reset FROM hm_adjustments
+                        WHERE device_id = ? AND adjusted_at > ? ORDER BY adjusted_at ASC, id ASC");
+    $q->execute([$deviceId, $since]);
+    $adjs = $q->fetchAll();
+    // Reset kalibrasi = offset 0 → HM = I/O 449 saat itu; kalibrasi biasa = set HM ke angka meter fisik
+    $applyAdj = function (array $a) use (&$total, &$lastCounter) {
+        $total = ($a['is_reset'] && $lastCounter !== null) ? $lastCounter : (int)$a['hm_after_sec'];
+    };
+
+    $upd = $pdo->prepare("UPDATE telemetry_logs SET hm_total_sec = ?, engine_hours_sec = ? WHERE id = ?");
+    // Detik yang sama diurutkan menurut counter agar tidak terbaca sebagai "449 turun"
+    $q = $pdo->prepare("SELECT id, gps_time, ignition, status_label, ignition_counter_sec, hm_total_sec, engine_hours_sec FROM telemetry_logs
+                        WHERE device_id = ? AND gps_time > ? ORDER BY gps_time ASC, ignition_counter_sec ASC, id ASC");
+    $q->execute([$deviceId, $since]);
+    $n = 0;
+    $events = 0;
+    while ($r = $q->fetch()) {
+        $ts = strtotime($r['gps_time']);
+        while ($adjs && strtotime($adjs[0]['adjusted_at']) <= $ts) $applyAdj(array_shift($adjs));
+        $counter = $r['ignition_counter_sec'] !== null ? (int)$r['ignition_counter_sec'] : null;
+        $step = hmStep($lastCounter, $lastTs, $counter, $ts);
+        $total += $step['delta'];
+        if ($step['event']) {
+            logHmEvent($pdo, $deviceId, $total, $step['event'], $r['gps_time']);
+            $events++;
+        }
+
+        $engine = engineDayStep($prev, $ts);
+        if ($r['hm_total_sec'] === null || (int)$r['hm_total_sec'] !== $total || (int)$r['engine_hours_sec'] !== $engine) {
+            $upd->execute([$total, $engine, $r['id']]);
+        }
+        if ($counter !== null) $lastCounter = $counter;
+        $lastTs = $ts;
+        $lastIgn = (int)$r['ignition'];
+        $prev = ['gps_time' => $r['gps_time'], 'status_label' => $r['status_label'], 'engine_hours_sec' => $engine];
+        $n++;
+    }
+    foreach ($adjs as $a) $applyAdj($a); // kalibrasi setelah record terakhir
+
+    $pdo->prepare("UPDATE devices SET hm_total_sec = ?, hm_last_counter_sec = ?, hm_last_gps_time = ?, hm_last_ignition = ? WHERE id = ?")
+        ->execute([$total, $lastCounter, $lastTs !== null ? date('Y-m-d H:i:s', $lastTs) : null, $lastIgn, $deviceId]);
+    return ['records' => $n, 'events' => $events, 'hm' => $total];
+}
+
+/**
+ * Susun ulang pelanggaran "hidup tanpa check-in" mulai $from berdasarkan jam kejadian.
+ * Pelanggaran yang sudah dikoreksi SPV / masuk ACC dikunci dan tidak diubah.
+ */
+function reconcileViolations(PDO $pdo, int $deviceId, string $from): void
+{
+    // Pelanggaran yang berakhir tepat di record sebelum $from bisa jadi terpotong, jadi ikut disusun ulang
+    $q = $pdo->prepare("SELECT MAX(gps_time) FROM telemetry_logs WHERE device_id = ? AND gps_time < ?");
+    $q->execute([$deviceId, $from]);
+    $p = $q->fetchColumn();
+    $touch = ($p && strtotime($from) - strtotime($p) <= OPS_VIOLATION_STALE) ? $p : $from;
+
+    $q = $pdo->prepare("
+        SELECT s.*, t.id AS ts_id,
+               (t.id IS NULL OR (t.approval_status = 'DRAFT' AND t.corrected_at IS NULL AND t.validation_status = 'BLOCKED_NO_CHECKIN')) AS editable
+        FROM operator_sessions s LEFT JOIN timesheets t ON t.session_id = s.id
+        WHERE s.device_id = ? AND s.status = 'UNASSIGNED_VIOLATION' AND (s.check_out_at IS NULL OR s.check_out_at >= ?)
+        ORDER BY s.check_in_at, s.id FOR UPDATE
+    ");
+    $q->execute([$deviceId, $touch]);
+    $existing = [];
+    $locked = [];
+    foreach ($q->fetchAll() as $v) {
+        if ($v['editable']) {
+            $existing[] = $v;
+            $from = min($from, $v['check_in_at']);
+        } else {
+            $locked[] = [strtotime($v['check_in_at']), $v['check_out_at'] ? strtotime($v['check_out_at']) : null];
+        }
+    }
+    $covers = array_merge(operatorCovers($pdo, $deviceId, $from), $locked);
+
+    $q = $pdo->prepare("SELECT gps_time, status_label FROM telemetry_logs WHERE device_id = ? AND gps_time >= ? ORDER BY gps_time ASC, ignition_counter_sec ASC, id ASC");
+    $q->execute([$deviceId, $from]);
+    $points = [];
+    while ($r = $q->fetch()) $points[] = [strtotime($r['gps_time']), $r['status_label']];
+
+    $dropTimesheet = $pdo->prepare("DELETE FROM timesheets WHERE session_id = ?");
+    foreach (violationIntervals($points, $covers) as [$startTs, $endTs]) {
+        $startAt = date('Y-m-d H:i:s', $startTs);
+        $endAt = $endTs !== null ? date('Y-m-d H:i:s', $endTs) : null;
+        $viol = null;
+        foreach ($existing as $k => $v) {
+            if ($v['check_in_at'] === $startAt) {
+                $viol = $v;
+                unset($existing[$k]);
+                break;
+            }
+        }
+        if ($viol && $viol['ts_id'] && $viol['check_out_at'] === $endAt) { // rentang sama, cukup angkanya
+            refreshDraftTimesheet($pdo, (int)$viol['ts_id']);
+            continue;
+        }
+        if ($viol) {
+            $dropTimesheet->execute([$viol['id']]);
+            $pdo->prepare("UPDATE operator_sessions SET check_out_at = NULL, hm_end_sec = NULL WHERE id = ?")->execute([$viol['id']]);
+        } else {
+            $viol = startViolation($pdo, $deviceId, $startAt, hmAt($pdo, $deviceId, $startAt) ?? 0);
+        }
+        if ($endAt !== null) closeViolation($pdo, $viol, $endAt);
+    }
+    foreach ($existing as $v) { // ternyata ada sesi operator pada jam itu → bukan pelanggaran
+        $dropTimesheet->execute([$v['id']]);
+        $pdo->prepare("DELETE FROM operator_sessions WHERE id = ?")->execute([$v['id']]);
+    }
+}
+
+/** Hitung ulang semua timesheet DRAFT & sesi berjalan unit yang menyentuh waktu >= $from */
+function refreshDeviceDrafts(PDO $pdo, int $deviceId, string $from): void
+{
+    $q = $pdo->prepare("
+        SELECT t.id FROM timesheets t JOIN operator_sessions s ON s.id = t.session_id
+        WHERE t.device_id = ? AND t.approval_status = 'DRAFT' AND COALESCE(t.check_out_at, s.check_out_at) >= ?
+    ");
+    $q->execute([$deviceId, $from]);
+    foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) refreshDraftTimesheet($pdo, (int)$id);
+
+    $q = $pdo->prepare("SELECT id, check_in_at FROM operator_sessions WHERE device_id = ? AND check_out_at IS NULL");
+    $q->execute([$deviceId]);
+    foreach ($q->fetchAll() as $s) {
+        $hm = hmAt($pdo, $deviceId, $s['check_in_at']);
+        if ($hm !== null) $pdo->prepare("UPDATE operator_sessions SET hm_start_sec = ? WHERE id = ?")->execute([$hm, $s['id']]);
+    }
+}
+
+/**
+ * Data terlambat (device sempat offline lalu mengirim isi memorinya) → HM, pelanggaran, dan timesheet DRAFT
+ * disusun ulang menurut jam kejadian. Return jumlah unit yang diproses.
+ */
+function processRecalcs(PDO $pdo): int
+{
+    $done = 0;
+    $q = $pdo->prepare("SELECT id FROM devices WHERE recalc_from IS NOT NULL AND (recalc_marked_at IS NULL OR recalc_marked_at <= ?)");
+    $q->execute([date('Y-m-d H:i:s', time() - OPS_RECALC_QUIET_SEC)]);
+    foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $dId) {
+        $dId = (int)$dId;
+        $pdo->beginTransaction();
+        try {
+            $st = $pdo->prepare("SELECT recalc_from FROM devices WHERE id = ? FOR UPDATE");
+            $st->execute([$dId]);
+            if ($from = $st->fetchColumn()) { // bisa saja sudah dikerjakan proses lain
+                rebuildHm($pdo, $dId, $from);
+                reconcileViolations($pdo, $dId, $from);
+                refreshDeviceDrafts($pdo, $dId, $from);
+                $pdo->prepare("UPDATE devices SET recalc_from = NULL, recalc_marked_at = NULL WHERE id = ?")->execute([$dId]);
+                $done++;
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+    }
+    return $done;
+}
+
+/** Timesheet WAITING_DATA yang data device-nya sudah sampai jam check-out → dihitung & divalidasi */
+function finalizeWaitingTimesheets(PDO $pdo): void
+{
+    $rows = $pdo->query("
+        SELECT t.id, t.device_id, t.check_out_at FROM timesheets t JOIN devices d ON d.id = t.device_id
+        WHERE t.validation_status = 'WAITING_DATA' AND t.approval_status = 'DRAFT' AND t.check_out_at IS NOT NULL AND d.recalc_from IS NULL
+    ")->fetchAll();
+    foreach ($rows as $t) {
+        if (missingDataNote($pdo, (int)$t['device_id'], $t['check_out_at']) !== null) continue;
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare("SELECT id FROM devices WHERE id = ? FOR UPDATE")->execute([$t['device_id']]);
+            refreshDraftTimesheet($pdo, (int)$t['id']);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+    }
+}
+
 /**
  * Job penjaga (dipanggil listener tiap menit, endpoint timesheet, atau CLI):
+ * 0. Unit yang menerima data terlambat → HM, pelanggaran & timesheet DRAFT dihitung ulang
  * 1. Sesi ACTIVE yang melewati jam shift + toleransi → INVALID_NO_CHECKOUT + timesheet BLOCKED_NO_CHECKOUT
  * 2. Pelanggaran terbuka yang unitnya sudah mati / tidak kirim data / sudah ada check-in → ditutup
+ * 3. Timesheet yang menunggu data device → diselesaikan bila datanya sudah masuk
  * Return jumlah sesi yang ditutup.
  */
 function runSessionGuard(PDO $pdo): int
 {
+    processRecalcs($pdo);
     $settings = opsSettings($pdo);
     $closed = 0;
     $now = time();
 
-    $active = $pdo->query("SELECT id, check_in_at FROM operator_sessions WHERE status = 'ACTIVE' AND check_out_at IS NULL")->fetchAll();
+    $active = $pdo->query("SELECT id, device_id, check_in_at FROM operator_sessions WHERE status = 'ACTIVE' AND check_out_at IS NULL")->fetchAll();
     foreach ($active as $a) {
         $cutoff = sessionCutoffTs($settings, strtotime($a['check_in_at']));
         if ($now < $cutoff) continue;
 
         $pdo->beginTransaction();
         try {
+            $pdo->prepare("SELECT id FROM devices WHERE id = ? FOR UPDATE")->execute([$a['device_id']]);
             $st = $pdo->prepare("SELECT * FROM operator_sessions WHERE id = ? AND status = 'ACTIVE' AND check_out_at IS NULL FOR UPDATE");
             $st->execute([$a['id']]);
             if ($sess = $st->fetch()) {
                 $cutoffAt = date('Y-m-d H:i:s', $cutoff);
                 $pdo->prepare("UPDATE operator_sessions SET status = 'INVALID_NO_CHECKOUT', check_out_at = ?, notes = ? WHERE id = ?")
                     ->execute([$cutoffAt, 'Ditutup otomatis sistem: operator tidak Check-Out', $sess['id']]);
-                issueTimesheet($pdo, $sess, $cutoffAt, null, hmAt($pdo, (int)$sess['device_id'], $cutoffAt), 'BLOCKED_NO_CHECKOUT',
-                    "Operator tidak Check-Out. Sesi ditutup otomatis pada $cutoffAt (jam kerja + toleransi {$settings['checkout_grace_min']} mnt)");
+                issueTimesheet($pdo, $sess, $cutoffAt, null, ['BLOCKED_NO_CHECKOUT',
+                    "Operator tidak Check-Out. Sesi ditutup otomatis pada $cutoffAt (jam kerja + toleransi {$settings['checkout_grace_min']} mnt)"]);
                 $closed++;
             }
             $pdo->commit();
@@ -252,7 +646,10 @@ function runSessionGuard(PDO $pdo): int
         }
     }
 
-    $viols = $pdo->query("SELECT * FROM operator_sessions WHERE status = 'UNASSIGNED_VIOLATION' AND check_out_at IS NULL")->fetchAll();
+    $viols = $pdo->query("
+        SELECT s.*, d.last_seen_at FROM operator_sessions s JOIN devices d ON d.id = s.device_id
+        WHERE s.status = 'UNASSIGNED_VIOLATION' AND s.check_out_at IS NULL AND d.recalc_from IS NULL
+    ")->fetchAll();
     foreach ($viols as $v) {
         $dId = (int)$v['device_id'];
         $cands = [];
@@ -268,20 +665,27 @@ function runSessionGuard(PDO $pdo): int
         $q = $pdo->prepare("SELECT MAX(gps_time) FROM telemetry_logs WHERE device_id = ?");
         $q->execute([$dId]);
         $last = $q->fetchColumn();
-        if ($last && $now - strtotime($last) > OPS_VIOLATION_STALE) $cands[] = $last;
+        // Device yang sedang mengirim isi memorinya (record lama, tapi baru saja terhubung) belum dianggap berhenti
+        $seen = max((int)strtotime((string)$last), (int)strtotime((string)$v['last_seen_at']));
+        if ($last && $now - $seen > OPS_VIOLATION_STALE) $cands[] = $last;
 
         if (!$cands) continue;
         usort($cands, fn($a, $b) => strtotime($a) <=> strtotime($b));
 
         $pdo->beginTransaction();
         try {
-            closeViolation($pdo, $v, $cands[0]);
+            $pdo->prepare("SELECT id FROM devices WHERE id = ? FOR UPDATE")->execute([$dId]);
+            $open = openViolation($pdo, $dId, true);   // bisa saja sudah ditutup proses lain
+            if ($open && (int)$open['id'] === (int)$v['id']) {
+                closeViolation($pdo, $open, $cands[0]);
+                $closed++;
+            }
             $pdo->commit();
-            $closed++;
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
     }
+    finalizeWaitingTimesheets($pdo);
     return $closed;
 }

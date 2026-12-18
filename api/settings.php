@@ -16,7 +16,7 @@ if ($method === 'POST') {
         'work_start'         => fn($v) => preg_match('/^\d{2}:\d{2}$/', $v) === 1,
         'work_end'           => fn($v) => preg_match('/^\d{2}:\d{2}$/', $v) === 1,
         'checkout_grace_min' => fn($v) => ctype_digit($v) && (int)$v <= 720,
-        'work_source'        => fn($v) => in_array($v, OPS_WORK_SOURCES, true),
+        'timezone'           => fn($v) => isset(APP_TIMEZONES[$v]),
     ];
 
     $save = [];
@@ -36,6 +36,11 @@ if ($method === 'POST') {
         exit;
     }
 
+    if (isset($save['timezone'])) { // jam yang sudah tersimpan ikut dikonversi, lihat lib/timezone.php
+        set_time_limit(0);
+        changeTimezone($pdo, $save['timezone']);
+        unset($save['timezone']);
+    }
     $stmt = $pdo->prepare("REPLACE INTO app_settings (setting_key, setting_value) VALUES (?, ?)");
     foreach ($save as $k => $v) $stmt->execute([$k, $v]);
 

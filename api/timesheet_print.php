@@ -1,5 +1,4 @@
 <?php
-date_default_timezone_set('Asia/Jakarta');
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../lib/timesheet_report.php';
 
@@ -46,7 +45,7 @@ function h(?string $s): string { return htmlspecialchars((string)$s); }
   <div class="meta">
     Periode: <strong><?= h($from) ?></strong> s/d <strong><?= h($to) ?></strong><br>
     Unit: <strong><?= h($unitLabel) ?></strong> • Operator: <strong><?= h($opLabel) ?></strong><br>
-    Dicetak: <?= date('Y-m-d H:i:s') ?> WIB
+    Dicetak: <?= date('Y-m-d H:i:s') . ' ' . tzLabel() ?>
   </div>
 
   <div class="summary">

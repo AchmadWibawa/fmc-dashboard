@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS devices (
   hm_last_counter_sec BIGINT UNSIGNED NULL COMMENT 'Nilai I/O 449 (Ignition On Counter) terakhir',
   hm_last_gps_time    DATETIME NULL,
   hm_last_ignition    TINYINT(1) NULL,
+  work_source         ENUM('MOVEMENT','DIN2') NOT NULL DEFAULT 'MOVEMENT' COMMENT 'Sumber deteksi kerja unit ini',
+  recalc_from         DATETIME NULL COMMENT 'Ada data terlambat: hitung ulang mulai waktu ini',
+  recalc_marked_at    DATETIME NULL COMMENT 'Terakhir kali data terlambat diterima',
   PRIMARY KEY (id),
   UNIQUE KEY imei (imei)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -90,7 +93,7 @@ CREATE TABLE IF NOT EXISTS timesheets (
   hm_delta_sec               BIGINT UNSIGNED NOT NULL DEFAULT 0,
   work_sec                   INT UNSIGNED NOT NULL DEFAULT 0,
   idle_sec                   INT UNSIGNED NOT NULL DEFAULT 0,
-  validation_status          ENUM('VALID','BLOCKED_NO_CHECKIN','BLOCKED_NO_CHECKOUT','BLOCKED_HM') NOT NULL DEFAULT 'VALID',
+  validation_status          ENUM('VALID','BLOCKED_NO_CHECKIN','BLOCKED_NO_CHECKOUT','BLOCKED_HM','WAITING_DATA') NOT NULL DEFAULT 'VALID',
   validation_note            VARCHAR(255) NULL,
   original_validation_status VARCHAR(30) NULL,
   corrected_by               VARCHAR(100) NULL,
@@ -139,7 +142,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES
   ('work_start', '08:00'),
   ('work_end', '16:00'),
   ('checkout_grace_min', '60'),
-  ('work_source', 'MOVEMENT');
+  ('timezone', 'Asia/Jakarta');
 
 -- ── Cache alamat dari koordinat (reverse geocode) ──
 CREATE TABLE IF NOT EXISTS geocode_cache (

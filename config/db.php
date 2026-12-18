@@ -1,5 +1,6 @@
 <?php
-date_default_timezone_set('Asia/Jakarta');
+require_once __DIR__ . '/../lib/timezone.php';
+date_default_timezone_set(APP_TIMEZONE_DEFAULT);   // diganti zona tersimpan begitu database tersambung
 
 /**
  * Kredensial default = Laragon lokal (root tanpa password).
@@ -24,8 +25,7 @@ function db_connect(): PDO
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
-    // Samakan jam MySQL (NOW()) dengan jam PHP (WIB)
-    $pdo->exec("SET time_zone = '+07:00'");
+    applyTimezone($pdo);   // jam PHP & MySQL (NOW()) = zona yang dipilih di dashboard
     return $pdo;
 }
 

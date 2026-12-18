@@ -16,7 +16,7 @@ $dayStartTs = strtotime("$date 00:00:00");
 $dayEndTs   = min(strtotime("$date 00:00:00 +1 day"), time());
 
 $devices = $pdo->query("
-    SELECT id, name, imei, last_seen_at, last_ip, hm_total_sec, hm_last_counter_sec,
+    SELECT id, name, imei, last_seen_at, last_ip, hm_total_sec, hm_last_counter_sec, work_source, recalc_from,
         CASE WHEN last_seen_at IS NOT NULL AND TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= 300
              THEN 1 ELSE 0 END AS is_online
     FROM devices
@@ -144,6 +144,10 @@ foreach ($devices as $dev) {
         'has_connected' => $dev['last_seen_at'] !== null,
         'last_seen_at' => $dev['last_seen_at'] ?: 'Belum pernah terhubung',
         'latest' => $latest ?: null,
+        'work_source' => $dev['work_source'],
+        // Mesin hidup pada record terakhir tapi data berhenti masuk → device offline, angkanya belum lengkap
+        'stalled_since' => ($latest && $latest['status_label'] !== 'OFF' && time() - strtotime($latest['gps_time']) > MAX_GAP_SEC) ? $latest['gps_time'] : null,
+        'recalc_pending' => $dev['recalc_from'] !== null,
         'position' => $position ?: null,
         'hm_total_sec' => $hmNow,
         'hm_counter_sec' => $dev['hm_last_counter_sec'] !== null ? (int)$dev['hm_last_counter_sec'] : null,

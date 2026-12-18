@@ -1,13 +1,14 @@
 <?php
 header('Content-Type: application/json');
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../lib/ops.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
     $stmt = $pdo->query("
         SELECT 
-            id, name, imei, last_seen_at, last_ip, created_at,
+            id, name, imei, work_source, last_seen_at, last_ip, created_at,
             CASE 
                 WHEN last_seen_at IS NOT NULL AND TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= 300 THEN 1 
                 ELSE 0 
@@ -22,6 +23,12 @@ if ($method === 'GET') {
 if ($method === 'POST') {
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
     $name = trim($input['name'] ?? '');
+    $workSource = $input['work_source'] ?? null;   // tidak dikirim = tidak diubah
+    if ($workSource !== null && !in_array($workSource, OPS_WORK_SOURCES, true)) {
+        http_response_code(400);
+        echo json_encode(['status' => 'error', 'message' => 'Pilihan deteksi kerja tidak valid.']);
+        exit;
+    }
     $imei = preg_replace('/\D/', '', $input['imei'] ?? '');
 
     if ($name === '' || strlen($imei) < 10) {
@@ -31,8 +38,8 @@ if ($method === 'POST') {
     }
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO devices (name, imei) VALUES (?, ?)");
-        $stmt->execute([$name, $imei]);
+        $stmt = $pdo->prepare("INSERT INTO devices (name, imei, work_source) VALUES (?, ?, ?)");
+        $stmt->execute([$name, $imei, $workSource ?? 'MOVEMENT']);
         echo json_encode(['status' => 'ok', 'id' => $pdo->lastInsertId()]);
     } catch (PDOException $e) {
         http_response_code(409);
@@ -45,6 +52,12 @@ if ($method === 'PUT') {
     $input = json_decode(file_get_contents('php://input'), true) ?? [];
     $id = (int)($input['id'] ?? 0);
     $name = trim($input['name'] ?? '');
+    $workSource = $input['work_source'] ?? null;   // tidak dikirim = tidak diubah
+    if ($workSource !== null && !in_array($workSource, OPS_WORK_SOURCES, true)) {
+        http_response_code(400);
+        echo json_encode(['status' => 'error', 'message' => 'Pilihan deteksi kerja tidak valid.']);
+        exit;
+    }
     $imei = preg_replace('/\D/', '', $input['imei'] ?? '');
 
     if ($id <= 0 || $name === '' || strlen($imei) < 10) {
@@ -54,8 +67,8 @@ if ($method === 'PUT') {
     }
 
     try {
-        $stmt = $pdo->prepare("UPDATE devices SET name = ?, imei = ? WHERE id = ?");
-        $stmt->execute([$name, $imei, $id]);
+        $stmt = $pdo->prepare("UPDATE devices SET name = ?, imei = ?, work_source = COALESCE(?, work_source) WHERE id = ?");
+        $stmt->execute([$name, $imei, $workSource, $id]);
 
         if ($stmt->rowCount() === 0) {
             $check = $pdo->prepare("SELECT id FROM devices WHERE id = ?");

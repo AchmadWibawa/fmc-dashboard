@@ -41,6 +41,13 @@ function sessionLineHtml(s) {
     return "<span class=\"text-emerald-400\">Operator: " + esc(s.operator_code) + " - " + esc(s.operator_name) + " (sejak " + esc(s.check_in_at) + ")</span>";
 }
 
+// Device offline saat mesin hidup / data terlambat sedang diproses → angka di layar belum lengkap
+function lateDataHtml(dev) {
+    var msg = dev.recalc_pending ? "Data terlambat masuk, sedang dihitung ulang..."
+        : dev.stalled_since ? "Data terhenti sejak " + dev.stalled_since + " (device offline, angka belum lengkap)" : "";
+    return msg ? "<div class=\"text-[11px] text-amber-400 mt-1\">" + esc(msg) + "</div>" : "";
+}
+
 function statusBadgeClass(status) {
     if (status === "WORK") return "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40";
     if (status === "IDLE") return "bg-amber-500/20 text-amber-400 border border-amber-500/40";

@@ -3,7 +3,6 @@
  * Export timesheet ke Excel (.xlsx). Filter sama dengan cetak PDF: from, to, device_id, operator_code.
  * Kolom jam ditulis sebagai angka desimal (jam) agar bisa langsung dijumlah / dipivot di Excel.
  */
-date_default_timezone_set('Asia/Jakarta');
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../lib/timesheet_report.php';
 require_once __DIR__ . '/../lib/xlsx.php';
@@ -20,7 +19,7 @@ $x->addSheet('Info', [
     [['v' => 'Periode', 's' => SimpleXlsx::S_BOLD], "{$rep['from']} s/d {$rep['to']}"],
     [['v' => 'Unit', 's' => SimpleXlsx::S_BOLD], $rep['unitLabel']],
     [['v' => 'Operator', 's' => SimpleXlsx::S_BOLD], $rep['opLabel']],
-    [['v' => 'Diekspor', 's' => SimpleXlsx::S_BOLD], date('Y-m-d H:i:s') . ' WIB'],
+    [['v' => 'Diekspor', 's' => SimpleXlsx::S_BOLD], date('Y-m-d H:i:s') . ' ' . tzLabel()],
     [],
     [['v' => 'Jumlah timesheet', 's' => SimpleXlsx::S_BOLD], count($rep['rows'])],
     [['v' => 'Total Δ HM (jam)', 's' => SimpleXlsx::S_BOLD], $jam($rep['sum']['hm'])],

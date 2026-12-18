@@ -1,4 +1,4 @@
-<?php date_default_timezone_set('Asia/Jakarta'); ?>
+<?php require_once __DIR__ . '/config/db.php'; ?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
@@ -31,10 +31,11 @@
                 <span id="saveStatus" class="text-emerald-400 hidden">Tersimpan</span>
             </div>
             <div class="flex items-center gap-2 bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-700 text-xs">
-                <span class="text-slate-400" title="Berlaku untuk data baru; listener membaca ulang tiap 1 menit">Deteksi Kerja:</span>
-                <select id="workSource" class="bg-slate-900 text-white focus:outline-none">
-                    <option value="MOVEMENT">Akselerometer (Movement)</option>
-                    <option value="DIN2">Pressure Switch (DIN2)</option>
+                <span class="text-slate-400">Zona Waktu:</span>
+                <select id="timezone" class="bg-slate-900 text-white focus:outline-none">
+                    <?php foreach (APP_TIMEZONES as $tz => $z): ?>
+                    <option value="<?= $tz ?>"<?= $tz === date_default_timezone_get() ? ' selected' : '' ?>><?= "{$z['label']} (UTC+{$z['hours']})" ?></option>
+                    <?php endforeach; ?>
                 </select>
                 <span class="text-slate-400 ml-2">Toleransi Out:</span>
                 <input type="number" id="graceMin" min="0" max="720" class="w-14 bg-transparent text-white focus:outline-none">
@@ -420,6 +421,14 @@
                 <label class="block text-xs text-slate-400 mb-1">Nomor IMEI (15 Digit)</label>
                 <input type="text" id="newDeviceImei" maxlength="20" placeholder="Contoh: 352093081234567" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
             </div>
+            <div>
+                <label class="block text-xs text-slate-400 mb-1">Deteksi Kerja (WORK)</label>
+                <select id="newDeviceWorkSource" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+                    <option value="MOVEMENT">Akselerometer (Movement)</option>
+                    <option value="DIN2">Pressure Switch hidrolik (DIN2)</option>
+                </select>
+                <p class="text-[11px] text-slate-500 mt-1">Pilih DIN2 hanya bila pressure switch sudah terpasang di unit ini. Berlaku untuk data yang masuk setelah disimpan.</p>
+            </div>
             <p id="modalError" class="text-xs text-rose-400 hidden"></p>
             <div class="flex justify-end gap-2 pt-2">
                 <button type="button" onclick="closeAddModal()" class="px-4 py-2 rounded-lg bg-slate-700 text-sm">Batal</button>
@@ -440,6 +449,14 @@
             <div>
                 <label class="block text-xs text-slate-400 mb-1">Nomor IMEI (15 Digit)</label>
                 <input type="text" id="editDeviceImei" maxlength="20" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+            </div>
+            <div>
+                <label class="block text-xs text-slate-400 mb-1">Deteksi Kerja (WORK)</label>
+                <select id="editDeviceWorkSource" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+                    <option value="MOVEMENT">Akselerometer (Movement)</option>
+                    <option value="DIN2">Pressure Switch hidrolik (DIN2)</option>
+                </select>
+                <p class="text-[11px] text-slate-500 mt-1">Pilih DIN2 hanya bila pressure switch sudah terpasang di unit ini. Berlaku untuk data yang masuk setelah disimpan.</p>
             </div>
             <p id="editModalError" class="text-xs text-rose-400 hidden"></p>
             <div class="flex justify-end gap-2 pt-2">

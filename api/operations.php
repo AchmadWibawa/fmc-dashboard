@@ -192,6 +192,7 @@ try {
 
         // Kunci sesi agar 2 klik / 2 scan bersamaan tidak menerbitkan 2 timesheet
         $pdo->beginTransaction();
+        $pdo->prepare("SELECT id FROM devices WHERE id = ? FOR UPDATE")->execute([$dId]); // serialisasi per unit
         $chk = $pdo->prepare("SELECT * FROM operator_sessions WHERE device_id = ? AND status = 'ACTIVE' AND check_out_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE");
         $chk->execute([$dId]);
         $sess = $chk->fetch();
@@ -204,12 +205,13 @@ try {
 
         $now = date('Y-m-d H:i:s');
         $pdo->prepare("UPDATE operator_sessions SET check_out_at = ?, status = 'COMPLETED' WHERE id = ?")->execute([$now, $sess['id']]);
-        $ts = issueTimesheet($pdo, $sess, $now, $now, deviceHmNow($pdo, $dId), 'VALID', 'Sesi lengkap & HM terverifikasi');
+        $ts = issueTimesheet($pdo, $sess, $now, $now);
         $pdo->commit();
 
         $msg = sprintf('Check-Out berhasil. Timesheet %s diterbitkan. HM %.2f → %.2f (+%.2f jam).',
             date('Y-m-d', strtotime($sess['check_in_at'])), $ts['hm_start_sec'] / 3600, $ts['hm_end_sec'] / 3600, $ts['hm_delta_sec'] / 3600);
-        if ($ts['validation_status'] !== 'VALID') $msg .= ' PERHATIAN: ' . $ts['validation_note'];
+        if ($ts['validation_status'] === 'WAITING_DATA') $msg .= ' Angka sementara: ' . $ts['validation_note'];
+        elseif ($ts['validation_status'] !== 'VALID') $msg .= ' PERHATIAN: ' . $ts['validation_note'];
         respond(200, ['status' => 'ok', 'message' => $msg] + $ts);
     }
 
@@ -224,7 +226,11 @@ try {
         $ts = $stmt->fetch();
         if (!$ts) fail(404, 'Timesheet tidak ditemukan.');
         if ($ts['validation_status'] !== 'VALID' || empty($ts['check_out_at'])) {
-            fail(422, 'ACC diblokir sistem: ' . ($ts['validation_note'] ?: 'Sesi belum Check-Out / tidak valid.') . ' Perlu Koreksi SPV dulu.');
+            fail(422, 'ACC diblokir sistem: ' . ($ts['validation_note'] ?: 'Sesi belum Check-Out / tidak valid.')
+                . ($ts['validation_status'] === 'WAITING_DATA' ? '' : ' Perlu Koreksi SPV dulu.'));
+        }
+        if (recalcPending($pdo, (int)$ts['device_id'], $ts['check_out_at'])) {
+            fail(409, 'Data terlambat dari device sedang dihitung ulang. Coba lagi dalam 1-2 menit.');
         }
 
         // Urutan wajib: DRAFT -> ACC_OPERATOR -> ACC_SPV -> ACC_MANAGER
@@ -241,7 +247,7 @@ try {
         if ($stage === 'SPV') $params[] = $approver !== '' ? $approver : 'Pengawas Lapangan';
         if ($stage === 'MANAGER') $params[] = $approver !== '' ? $approver : 'Atasan Terkait';
         array_push($params, $id, $flow[$stage]['from']);
-        $upd = $pdo->prepare("UPDATE timesheets SET {$flow[$stage]['sql']} WHERE id = ? AND approval_status = ?");
+        $upd = $pdo->prepare("UPDATE timesheets SET {$flow[$stage]['sql']} WHERE id = ? AND approval_status = ? AND validation_status = 'VALID'");
         $upd->execute($params);
         if ($upd->rowCount() === 0) fail(409, 'Status timesheet sudah berubah, muat ulang data.');
 
@@ -263,10 +269,14 @@ try {
         if (!$ts) fail(404, 'Timesheet tidak ditemukan.');
         if ($ts['validation_status'] === 'VALID') fail(409, 'Timesheet sudah valid, tidak perlu koreksi.');
         if ($ts['approval_status'] !== 'DRAFT') fail(409, 'Timesheet sudah masuk proses ACC.');
+        if (recalcPending($pdo, (int)$ts['device_id'], $ts['check_out_at'])) {
+            fail(409, 'Data terlambat dari device sedang dihitung ulang. Coba lagi dalam 1-2 menit.');
+        }
 
         $set = [];
         $vals = [];
         $dId = (int)$ts['device_id'];
+        $newStatus = 'VALID';
 
         if ($ts['validation_status'] === 'BLOCKED_NO_CHECKIN') {
             // SPV wajib menyebut siapa operator yang sebenarnya menjalankan unit
@@ -331,19 +341,20 @@ try {
             if (!$end || strtotime($end) <= strtotime($ts['check_in_at']) || ($autoEnd && strtotime($end) > strtotime($autoEnd))) {
                 fail(400, "Jam Check-Out koreksi harus setelah Check-In ({$ts['check_in_at']}) dan tidak melewati $autoEnd.");
             }
-            $hmEnd = max((int)$ts['hm_start_sec'], hmAt($pdo, $dId, $end));
+            [$hmStart, $hmEnd] = hmRange($pdo, $dId, $ts['check_in_at'], $end, (int)$ts['hm_start_sec']);
             $stats = telemetryStats($pdo, $dId, $ts['check_in_at'], $end);
-            array_push($set, 'check_out_at = ?', 'hm_end_sec = ?', 'hm_delta_sec = ?', 'work_sec = ?', 'idle_sec = ?');
-            array_push($vals, $end, $hmEnd, $hmEnd - (int)$ts['hm_start_sec'], $stats['work_sec'], $stats['idle_sec']);
+            array_push($set, 'check_out_at = ?', 'hm_start_sec = ?', 'hm_end_sec = ?', 'hm_delta_sec = ?', 'work_sec = ?', 'idle_sec = ?');
+            array_push($vals, $end, $hmStart, $hmEnd, $hmEnd - $hmStart, $stats['work_sec'], $stats['idle_sec']);
+            if (missingDataNote($pdo, $dId, $end) !== null) $newStatus = 'WAITING_DATA'; // jadi VALID sendiri begitu data masuk
         }
 
-        array_push($set, "validation_status = 'VALID'", 'validation_note = ?', 'original_validation_status = ?',
+        array_push($set, "validation_status = '$newStatus'", 'validation_note = ?', 'original_validation_status = COALESCE(original_validation_status, ?)',
             'corrected_by = ?', 'corrected_at = NOW()', 'correction_reason = ?');
         array_push($vals, "Dikoreksi SPV ($by): $reason", $ts['validation_status'], $by, $reason, $id);
         $pdo->prepare("UPDATE timesheets SET " . implode(', ', $set) . " WHERE id = ?")->execute($vals);
         $pdo->commit();
 
-        respond(200, ['status' => 'ok', 'message' => "Timesheet dikoreksi oleh $by dan bisa diajukan ACC."]);
+        respond(200, ['status' => 'ok', 'message' => "Timesheet dikoreksi oleh $by" . ($newStatus === 'VALID' ? ' dan bisa diajukan ACC.' : '. ACC terbuka otomatis setelah data device masuk.')]);
     }
 
     // ───────────── POST: Kalibrasi HM unit ke angka meter fisik ─────────────

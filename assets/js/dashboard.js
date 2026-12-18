@@ -22,6 +22,8 @@ var qrScanner = null;
 var workStartEl = document.getElementById("workStart");
 var workEndEl = document.getElementById("workEnd");
 var saveStatusEl = document.getElementById("saveStatus");
+var timezoneEl = document.getElementById("timezone");
+var savedTimezone = timezoneEl.value;
 
 function setConnFilter(mode) {
     connectionFilter = mode;
@@ -42,7 +44,7 @@ async function loadSavedSettings() {
         if (data.status === "ok" && data.settings) {
             if (data.settings.work_start) workStartEl.value = data.settings.work_start;
             if (data.settings.work_end) workEndEl.value = data.settings.work_end;
-            document.getElementById("workSource").value = data.settings.work_source || "MOVEMENT";
+            timezoneEl.value = savedTimezone = data.settings.timezone || "Asia/Jakarta";
             document.getElementById("graceMin").value = data.settings.checkout_grace_min || "60";
         }
     } catch (e) {
@@ -58,7 +60,6 @@ async function saveWorkHours() {
             body: JSON.stringify({
                 work_start: workStartEl.value,
                 work_end: workEndEl.value,
-                work_source: document.getElementById("workSource").value,
                 checkout_grace_min: String(document.getElementById("graceMin").value || "0")
             })
         });
@@ -71,6 +72,28 @@ async function saveWorkHours() {
         console.error("Gagal menyimpan jam kerja:", e);
     }
     fetchDashboard();
+}
+
+async function saveTimezone() {
+    var label = timezoneEl.options[timezoneEl.selectedIndex].text;
+    if (!confirm("Ganti zona waktu ke " + label + "?\n\nSemua jam yang sudah tersimpan ikut dikonversi (contoh: 08:00 WIB menjadi 09:00 WITA), " +
+        "termasuk timesheet yang sudah di-ACC. Angka HM, Work, dan Idle tidak berubah.\nJam Kerja tidak ikut bergeser, periksa lagi setelah ini.")) {
+        timezoneEl.value = savedTimezone;
+        return;
+    }
+    try {
+        var res = await fetch("api/settings.php", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ timezone: timezoneEl.value })
+        });
+        var data = await res.json();
+        if (data.status !== "ok") throw new Error(data.message);
+        location.reload(); // tanggal hari ini & semua jam mengikuti zona baru
+    } catch (e) {
+        timezoneEl.value = savedTimezone;
+        alert("Gagal mengganti zona waktu.");
+    }
 }
 
 function renderDailyRecap(devices) {
@@ -258,6 +281,7 @@ function renderDeviceList(devices) {
                 "<span class=\"text-sky-400\">HM " + fmtHm(dev.hm_total_sec) + "</span>" +
             "</div>" +
             "<div class=\"text-[11px] mt-1 truncate\">" + sessionLineHtml(dev.open_session) + "</div>" +
+            lateDataHtml(dev) +
             "<div class=\"text-[11px] text-slate-500 mt-1 flex items-center justify-between gap-2\">" +
                 "<span>Last seen: " + esc(dev.last_seen_at) + "</span>" +
                 "<div class=\"flex items-center gap-1.5\">" +
@@ -273,7 +297,7 @@ function renderDeviceList(devices) {
         };
         card.querySelector("[data-action=\"edit\"]").onclick = function(e) {
             e.stopPropagation();
-            openEditModal(dev.id, dev.name, dev.imei);
+            openEditModal(dev.id, dev.name, dev.imei, dev.work_source);
         };
         card.querySelector("[data-action=\"delete\"]").onclick = function(e) {
             e.stopPropagation();
@@ -305,6 +329,8 @@ async function updateDetailPanel(dev, panMap) {
         sessEl.className = "text-xs rounded-lg p-3 border bg-slate-900/80 border-slate-700/70 text-slate-400";
         sessEl.innerText = "Tidak ada operator Check-In pada unit ini.";
     }
+
+    sessEl.insertAdjacentHTML("beforeend", lateDataHtml(dev));
 
     var ws = dev.session;
     var sessLabel = document.getElementById("sessLabel");
@@ -352,7 +378,7 @@ async function updateDetailPanel(dev, panMap) {
     try { io = typeof dev.latest.raw_io === "string" ? JSON.parse(dev.latest.raw_io) : (dev.latest.raw_io || {}); } catch (_) {}
     var sig = function(id) { return io[id] === undefined ? "-" : String(io[id]); };
     document.getElementById("detSignals").innerText =
-        "DIN1 (alternator): " + sig(1) + " | Movement: " + sig(240) + " | DIN2 (hidrolik): " + sig(2) + " | 449: " + sig(449);
+        "Deteksi kerja: " + (dev.work_source === "DIN2" ? "Pressure Switch (DIN2)" : "Akselerometer") + " | DIN1 (alternator): " + sig(1) + " | Movement: " + sig(240) + " | DIN2 (hidrolik): " + sig(2) + " | 449: " + sig(449);
     document.getElementById("detSpeed").innerText = dev.latest.speed + " km/h";
     document.getElementById("detTime").innerText = dev.latest.gps_time;
 

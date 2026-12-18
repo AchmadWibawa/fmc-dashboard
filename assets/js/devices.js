@@ -109,7 +109,7 @@ async function saveDevice() {
     var res = await fetch("api/devices.php", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name, imei: imei })
+        body: JSON.stringify({ name: name, imei: imei, work_source: document.getElementById("newDeviceWorkSource").value })
     });
     var data = await res.json();
 
@@ -121,14 +121,16 @@ async function saveDevice() {
 
     document.getElementById("newDeviceName").value = "";
     document.getElementById("newDeviceImei").value = "";
+    document.getElementById("newDeviceWorkSource").value = "MOVEMENT";
     closeAddModal();
     fetchDashboard();
 }
 
-function openEditModal(id, name, imei) {
+function openEditModal(id, name, imei, workSource) {
     document.getElementById("editDeviceId").value = id;
     document.getElementById("editDeviceName").value = name;
     document.getElementById("editDeviceImei").value = imei;
+    document.getElementById("editDeviceWorkSource").value = workSource || "MOVEMENT";
     document.getElementById("editModalError").classList.add("hidden");
     document.getElementById("editModal").classList.remove("hidden");
     document.getElementById("editModal").classList.add("flex");
@@ -149,7 +151,7 @@ async function updateDevice() {
     var res = await fetch("api/devices.php", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: id, name: name, imei: imei })
+        body: JSON.stringify({ id: id, name: name, imei: imei, work_source: document.getElementById("editDeviceWorkSource").value })
     });
     var data = await res.json();
 

@@ -56,7 +56,8 @@ async function fetchTimesheets() {
                 btnHtml += " <button type=\"button\" onclick=\"openCorrection(" + Number(t.id) + ")\" class=\"px-2 py-0.5 rounded text-[11px] bg-amber-600 hover:bg-amber-500 text-white\">Koreksi SPV</button>";
             }
 
-            var valCls = isValid ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-400";
+            var waiting = t.validation_status === "WAITING_DATA";
+            var valCls = isValid ? "bg-emerald-500/20 text-emerald-400" : waiting ? "bg-amber-500/20 text-amber-400" : "bg-rose-500/20 text-rose-400";
             var noteHtml = t.validation_note ? "<div class=\"text-[10px] text-slate-400 mt-1 max-w-[220px]\">" + esc(t.validation_note) + "</div>" : "";
             if (t.original_validation_status) noteHtml += "<div class=\"text-[10px] text-amber-400\">Awal: " + esc(t.original_validation_status) + "</div>";
 
@@ -71,7 +72,7 @@ async function fetchTimesheets() {
                     "</td>" +
                     "<td class=\"py-2 px-3 text-xs\">" + hmStart + " -> " + hmEnd + "j<br><strong class=\"text-sky-400\">+" + hmDelta + "j</strong></td>" +
                     "<td class=\"py-2 px-3 text-xs\">" + Math.round((t.work_sec || 0) / 60) + "m / " + Math.round((t.idle_sec || 0) / 60) + "m</td>" +
-                    "<td class=\"py-2 px-3 text-xs\"><span class=\"px-2 py-0.5 rounded " + valCls + "\">" + esc(t.validation_status) + "</span>" + noteHtml + "</td>" +
+                    "<td class=\"py-2 px-3 text-xs\"><span class=\"px-2 py-0.5 rounded " + valCls + "\">" + (waiting ? "MENUNGGU DATA DEVICE" : esc(t.validation_status)) + "</span>" + noteHtml + "</td>" +
                     "<td class=\"py-2 px-3 text-xs space-y-1\"><div class=\"font-semibold\">" + esc(t.approval_status) + "</div>" + btnHtml + "</td>" +
                 "</tr>"
             );
@@ -106,6 +107,8 @@ function openCorrection(id) {
     document.getElementById("corrInfo").innerText = t.validation_status + ": " + (t.validation_note || "") +
         (t.validation_status === "BLOCKED_NO_CHECKIN"
             ? "\nBila operator yang diisi melakukan Check-In tepat setelah periode ini, pemakaian ini otomatis digabung ke timesheet-nya (jam scan asli tetap tercatat)."
+            : t.validation_status === "WAITING_DATA"
+            ? "\nTimesheet ini menjadi valid sendiri setelah data device masuk. Koreksi hanya bila datanya dipastikan tidak akan pernah masuk (misalnya device rusak)."
             : "");
     document.getElementById("corrOpFields").classList.toggle("hidden", t.validation_status !== "BLOCKED_NO_CHECKIN");
     document.getElementById("corrOutField").classList.toggle("hidden", t.validation_status !== "BLOCKED_NO_CHECKOUT");

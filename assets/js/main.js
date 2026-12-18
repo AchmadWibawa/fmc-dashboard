@@ -15,7 +15,7 @@ document.getElementById("tsOperatorFilter").addEventListener("change", resetTsPa
 document.getElementById("tsPerPage").addEventListener("change", resetTsPageAndFetch);
 workStartEl.addEventListener("change", saveWorkHours);
 workEndEl.addEventListener("change", saveWorkHours);
-document.getElementById("workSource").addEventListener("change", saveWorkHours);
+timezoneEl.addEventListener("change", saveTimezone);
 document.getElementById("graceMin").addEventListener("change", saveWorkHours);
 
 (async function init() {
