@@ -30,6 +30,8 @@ lib/
   ingest.php              Parsing paket FMC920 & penyimpanan record
   track.php               Penyusunan rute: saring GPS, titik berhenti, jarak tempuh
   timezone.php            Zona waktu WIB / WITA / WIT
+  trip.php                Rincian per tanggal & jarak tempuh Unit Luar Site
+  timesheet_days.php      Gabungan sesi jadi timesheet harian, lama mesin OFF, tahap ACC
   timesheet_report.php    Data laporan (dipakai bersama oleh PDF & Excel)
   xlsx.php                Penulis file .xlsx tanpa library tambahan
 server/
@@ -57,7 +59,7 @@ Lalu buka `http://localhost/fmc-dashboard/` dan tambahkan unit (nama + IMEI FMC9
 tidak ikut ke git, jadi password tidak pernah ter-upload.
 
 **Upgrade database lama:** jalankan file di `sql/migrations/` yang belum pernah dijalankan, berurutan
-sesuai nomornya. Database lokal saat ini sudah sampai `007`.
+sesuai nomornya. Database lokal saat ini sudah sampai `008`.
 
 ## Menjalankan listener
 
@@ -86,11 +88,35 @@ Dashboard memakai **jam kejadian**, bukan jam data diterima:
 - Hitung ulang berjalan sekitar 1-2 menit setelah kiriman selesai. Hanya timesheet `DRAFT` yang berubah;
   yang sudah di-ACC atau pelanggaran yang sudah dikoreksi SPV tidak disentuh.
 
+## Timesheet harian
+
+Sesi dengan **tanggal, unit, dan NIK yang sama** tampil sebagai satu timesheet dan di-ACC sekali per tahap. Tiap sesi tetap
+tersimpan dan bisa dibuka sebagai rincian. Tanggalnya mengikuti jam mulai sesi.
+
+- ACC baru bisa dilakukan bila semua sesi hari itu valid. Sesi yang muncul setelah hari itu di-ACC menjadi tambahan dengan ACC sendiri.
+- Beberapa pemakaian tanpa check-in bisa dikoreksi SPV sekaligus.
+- Off dihitung dari mulai sesi pertama s/d akhir sesi terakhir, termasuk jeda antar sesi, di luar pemakaian operator lain.
+  Waktu tanpa data device ditampilkan terpisah.
+
+## Kategori unit
+
+Dipilih di form tambah/edit unit. Unit lama otomatis menjadi Unit Site.
+
+| | Unit Site | Unit Luar Site |
+|---|---|---|
+| Sesi | Per shift, ditutup otomatis setelah jam kerja + toleransi | Per perjalanan, boleh lebih dari 24 jam |
+| Batas otomatis | Jam Kerja di bagian atas dashboard | Batas lama perjalanan per unit (awalnya 72 jam, 1 sampai 336) |
+| Timesheet | Satu per operator per hari | Satu per perjalanan pada tanggal berangkat, dirinci per tanggal + jarak (km) |
+
+- Batas perjalanan bisa diubah kapan saja dan langsung berlaku untuk perjalanan yang sedang berlangsung.
+- Kategori tidak bisa diganti selama operator masih check-in. Timesheet yang sudah terbit tetap memakai kategori lamanya.
+
 ## Zona waktu & deteksi kerja
 
 - **Zona waktu** (WIB / WITA / WIT) dipilih di bagian atas dashboard. Jam yang sudah tersimpan ikut dikonversi;
   angka HM / Work / Idle tidak berubah. Jam Kerja tidak ikut bergeser.
-- **Deteksi kerja** dipilih per unit lewat tombol Edit: akselerometer atau pressure switch (DIN2).
+- **Deteksi kerja** dipilih per unit lewat tombol Edit: akselerometer atau pressure switch (DIN2),
+  atau "bergerak atau pompa/PTO menyala" untuk truk.
   Berlaku untuk data yang masuk setelah disimpan. Jangan pilih DIN2 bila switch belum terpasang: unit akan selalu terbaca IDLE.
 
 ## Istilah penting

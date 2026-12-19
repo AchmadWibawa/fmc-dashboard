@@ -1,6 +1,7 @@
 <?php
 header('Content-Type: application/json');
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../lib/ops.php';
 
 // Status (WORK/IDLE/OFF) hanya dianggap berlaku selama ini sejak record terakhir.
 // Harus LEBIH BESAR dari interval kirim device (lihat catatan konfigurasi).
@@ -15,8 +16,9 @@ $statusFlt = $_GET['status'] ?? '';
 $dayStartTs = strtotime("$date 00:00:00");
 $dayEndTs   = min(strtotime("$date 00:00:00 +1 day"), time());
 
+$opsSettings = opsSettings($pdo);
 $devices = $pdo->query("
-    SELECT id, name, imei, last_seen_at, last_ip, hm_total_sec, hm_last_counter_sec, work_source, recalc_from,
+    SELECT id, name, imei, last_seen_at, last_ip, hm_total_sec, hm_last_counter_sec, work_source, category, trip_max_hours, recalc_from,
         CASE WHEN last_seen_at IS NOT NULL AND TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= 300
              THEN 1 ELSE 0 END AS is_online
     FROM devices
@@ -114,6 +116,9 @@ foreach ($devices as $dev) {
     // ── Sesi: sesi terbuka (check-in s/d sekarang) atau sesi terakhir tanggal itu (check-in s/d check-out) ──
     $openSessStmt->execute([$dId]);
     $openSess = $openSessStmt->fetch() ?: null;
+    if ($openSess && $openSess['status'] === 'ACTIVE') {
+        $openSess['auto_close_at'] = date('Y-m-d H:i:s', deviceCutoffTs($opsSettings, $dev, strtotime($openSess['check_in_at'])));
+    }
     $sess = ($date === date('Y-m-d')) ? $openSess : null;
     if (!$sess) {
         $lastSessStmt->execute([$dId, $date, $date]);
@@ -145,6 +150,8 @@ foreach ($devices as $dev) {
         'last_seen_at' => $dev['last_seen_at'] ?: 'Belum pernah terhubung',
         'latest' => $latest ?: null,
         'work_source' => $dev['work_source'],
+        'category' => $dev['category'],
+        'trip_max_hours' => (int)$dev['trip_max_hours'],
         // Mesin hidup pada record terakhir tapi data berhenti masuk → device offline, angkanya belum lengkap
         'stalled_since' => ($latest && $latest['status_label'] !== 'OFF' && time() - strtotime($latest['gps_time']) > MAX_GAP_SEC) ? $latest['gps_time'] : null,
         'recalc_pending' => $dev['recalc_from'] !== null,

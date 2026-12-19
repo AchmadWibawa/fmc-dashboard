@@ -235,6 +235,9 @@ function renderDeviceList(devices) {
     if (connectionFilter === "ONLINE") filtered = devices.filter(function(d) { return d.is_online; });
     else if (connectionFilter === "CONNECTED") filtered = devices.filter(function(d) { return d.has_connected; });
 
+    var category = document.getElementById("deviceCategory").value;
+    if (category) filtered = filtered.filter(function(d) { return d.category === category; });
+
     // Cari: nama unit, IMEI, atau operator yang sedang check-in
     var keyword = document.getElementById("deviceSearch").value.trim().toLowerCase();
     if (keyword) {
@@ -246,7 +249,7 @@ function renderDeviceList(devices) {
     }
     filtered = sortDevices(filtered, document.getElementById("deviceSort").value);
 
-    document.getElementById("deviceListInfo").innerText = (keyword || connectionFilter !== "ALL")
+    document.getElementById("deviceListInfo").innerText = (keyword || category || connectionFilter !== "ALL")
         ? "Menampilkan " + filtered.length + " dari " + devices.length + " unit"
         : devices.length + " unit";
 
@@ -278,6 +281,7 @@ function renderDeviceList(devices) {
             "<div class=\"flex items-center justify-between gap-2\">" +
                 "<span class=\"font-semibold text-sm text-white truncate\">" + esc(dev.name) + "</span>" +
                 "<div class=\"flex items-center gap-1 shrink-0\">" +
+                    (dev.category === "LUAR_SITE" ? "<span class=\"px-2 py-0.5 rounded text-[10px] font-bold bg-violet-500/20 text-violet-300 border border-violet-500/40\">LUAR SITE</span>" : "") +
                     connBadge +
                     "<span class=\"px-2 py-0.5 rounded text-[10px] font-bold " + statusBadgeClass(st) + "\">" + esc(st) + "</span>" +
                 "</div>" +
@@ -303,7 +307,7 @@ function renderDeviceList(devices) {
         };
         card.querySelector("[data-action=\"edit\"]").onclick = function(e) {
             e.stopPropagation();
-            openEditModal(dev.id, dev.name, dev.imei, dev.work_source);
+            openEditModal(dev);
         };
         card.querySelector("[data-action=\"delete\"]").onclick = function(e) {
             e.stopPropagation();
@@ -330,7 +334,8 @@ async function updateDetailPanel(dev, panMap) {
     } else if (s) {
         sessEl.className = "text-xs rounded-lg p-3 border bg-emerald-950/40 border-emerald-700/50 text-emerald-200";
         sessEl.innerHTML = "Sesi aktif: <strong>" + esc(s.operator_code) + " - " + esc(s.operator_name) + "</strong> sejak " + esc(s.check_in_at) +
-            " | HM awal " + fmtHm(s.hm_start_sec) + " | berjalan +" + fmtHm(Math.max(0, dev.hm_total_sec - s.hm_start_sec));
+            " | HM awal " + fmtHm(s.hm_start_sec) + " | berjalan +" + fmtHm(Math.max(0, dev.hm_total_sec - s.hm_start_sec)) +
+            (dev.category === "LUAR_SITE" ? "<br>Perjalanan ditutup otomatis pada " + esc(s.auto_close_at) + " (batas " + Number(dev.trip_max_hours) + " jam) bila belum Check-Out." : "");
     } else {
         sessEl.className = "text-xs rounded-lg p-3 border bg-slate-900/80 border-slate-700/70 text-slate-400";
         sessEl.innerText = "Tidak ada operator Check-In pada unit ini.";
@@ -384,7 +389,7 @@ async function updateDetailPanel(dev, panMap) {
     try { io = typeof dev.latest.raw_io === "string" ? JSON.parse(dev.latest.raw_io) : (dev.latest.raw_io || {}); } catch (_) {}
     var sig = function(id) { return io[id] === undefined ? "-" : String(io[id]); };
     document.getElementById("detSignals").innerText =
-        "Deteksi kerja: " + (dev.work_source === "DIN2" ? "Pressure Switch (DIN2)" : "Akselerometer") + " | DIN1 (alternator): " + sig(1) + " | Movement: " + sig(240) + " | DIN2 (hidrolik): " + sig(2) + " | 449: " + sig(449);
+        "Deteksi kerja: " + ({ DIN2: "Pressure Switch (DIN2)", MOVE_OR_DIN2: "Bergerak / pompa (DIN2)" }[dev.work_source] || "Akselerometer") + " | DIN1 (alternator): " + sig(1) + " | Movement: " + sig(240) + " | DIN2 (hidrolik): " + sig(2) + " | 449: " + sig(449);
     document.getElementById("detSpeed").innerText = dev.latest.speed + " km/h";
     document.getElementById("detTime").innerText = dev.latest.gps_time;
 

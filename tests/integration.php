@@ -9,6 +9,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
 require __DIR__ . '/../config/db.php';
 require __DIR__ . '/../lib/ops.php';
 require __DIR__ . '/../lib/ingest.php';
+require __DIR__ . '/../lib/timesheet_days.php';
 
 function logLine(string $msg): void {}
 
@@ -236,6 +237,58 @@ send($d, [rec($base + 120 * 60, 'OFF', 5)]);
 check('record baru memakai zona terbaru', $pdo->query("SELECT gps_time FROM telemetry_logs WHERE device_id = $d")->fetchColumn(), date('Y-m-d', $base) . ' 11:00:00');
 changeTimezone($pdo, 'Asia/Jakarta');
 check('kembali ke WIB → data persis semula', $dump(), $orig);
+
+// ─────────────────────────────────────────────
+echo "• Unit Luar Site: perjalanan lebih dari 24 jam\n";
+$trip0 = strtotime('-5 days 08:00');
+$newTruck = function (int $hours) use ($pdo): int {
+    $d = unit('MOVE_OR_DIN2');
+    $pdo->exec("UPDATE devices SET category = 'LUAR_SITE', trip_max_hours = $hours WHERE id = $d");
+    return $d;
+};
+$d = $newTruck(200);
+// Jalan 08:00-12:00, OFF s/d 20:00, jalan lagi 20:00-02:00 (lewat tengah malam), OFF, idle 10:00-11:00 hari kedua
+$rows = timeline($trip0, [[0, 'WORK'], [240, 'OFF'], [720, 'WORK'], [1080, 'OFF'], [1560, 'IDLE'], [1620, 'OFF']], 1800);
+$lat = -7.4;
+foreach ($rows as $i => &$r) { if ($i && $rows[$i - 1]['io'][240]) $lat += 0.005; $r['latitude'] = $lat; }   // ± 556 m per menit saat jalan
+unset($r);
+$sid = session($d, $trip0, null);
+send($d, $rows);
+guard();
+check('masih berjalan setelah lewat jam kerja & 24 jam', $pdo->query("SELECT status FROM operator_sessions WHERE id = $sid")->fetchColumn(), 'ACTIVE');
+checkout($sid, $trip0 + 1800 * 60);
+$days = fn(int $dev) => buildTimesheetDays($pdo, $pdo->query(TS_ROW_SELECT . " WHERE t.device_id = $dev ORDER BY t.check_in_at")->fetchAll());
+$day = $days($d)[0];
+$parts = $day['sessions'][0]['parts'];
+check('satu perjalanan, dua tanggal', [$day['is_trip'], count($parts), $parts[0]['to'], $day['sessions'][0]['validation_status']], [true, 2, date('Y-m-d 00:00:00', $trip0 + 86400), 'VALID']);
+check('work per tanggal', array_column($parts, 'work_sec'), [8 * 3600, 2 * 3600]);
+check('idle per tanggal', array_column($parts, 'idle_sec'), [0, 3600]);
+check('off per tanggal', array_column($parts, 'off_sec'), [8 * 3600, 11 * 3600]);
+check('HM per tanggal', array_column($parts, 'hm_delta_sec'), [8 * 3600, 3 * 3600]);
+foreach (['work_sec', 'idle_sec', 'off_sec', 'nodata_sec', 'hm_delta_sec'] as $k) check("jumlah $k = totalnya", array_sum(array_column($parts, $k)), (int)$day[$k]);
+check('jarak ± 333,6 km', abs($day['distance_m'] - 333585) < 700, true);
+check('tersimpan & sama saat dibaca lagi', $days($d)[0]['sessions'][0]['parts'] == $parts, true);
+changeTimezone($pdo, 'Asia/Jayapura');
+$shifted = $days($d)[0];
+check('zona waktu berganti → batas tanggal ikut bergeser, total tetap', [array_column($shifted['sessions'][0]['parts'], 'work_sec'), (int)$shifted['work_sec']], [[6 * 3600, 4 * 3600], 10 * 3600]);
+changeTimezone($pdo, 'Asia/Jakarta');
+
+// Dua perjalanan pada tanggal yang sama tidak digabung; di Unit Site digabung
+foreach ([[$newTruck(72), 2], [unit(), 1]] as [$d, $n]) {
+    session($d, $base, $base + 3600);
+    session($d, $base + 7200, $base + 10800);
+    check("dua sesi sehari → $n timesheet", count($days($d)), $n);
+}
+// Batas jam diubah saat perjalanan berlangsung
+$d = $newTruck(200);
+$sid = session($d, $trip0, null);
+guard();
+check('batas 200 jam belum lewat', $pdo->query("SELECT status FROM operator_sessions WHERE id = $sid")->fetchColumn(), 'ACTIVE');
+$pdo->exec("UPDATE devices SET trip_max_hours = 30 WHERE id = $d");
+guard();
+check('batas diturunkan ke 30 jam → ditutup pada jam ke-30', $pdo->query("SELECT CONCAT(status, ' ', check_out_at) FROM operator_sessions WHERE id = $sid")->fetchColumn(),
+    'INVALID_NO_CHECKOUT ' . date('Y-m-d H:i:s', $trip0 + 30 * 3600));
+check('catatan menyebut batasnya', str_contains(ts($sid)['validation_note'], 'batas perjalanan 30 jam'), true);
 
 // ─────────────────────────────────────────────
 echo "• Acak: data terlambat & teracak = hasil data langsung\n";

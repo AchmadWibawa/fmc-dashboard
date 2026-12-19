@@ -21,9 +21,11 @@ CREATE TABLE IF NOT EXISTS devices (
   hm_last_counter_sec BIGINT UNSIGNED NULL COMMENT 'Nilai I/O 449 (Ignition On Counter) terakhir',
   hm_last_gps_time    DATETIME NULL,
   hm_last_ignition    TINYINT(1) NULL,
-  work_source         ENUM('MOVEMENT','DIN2') NOT NULL DEFAULT 'MOVEMENT' COMMENT 'Sumber deteksi kerja unit ini',
+  work_source         ENUM('MOVEMENT','DIN2','MOVE_OR_DIN2') NOT NULL DEFAULT 'MOVEMENT' COMMENT 'Sumber deteksi kerja unit ini',
   recalc_from         DATETIME NULL COMMENT 'Ada data terlambat: hitung ulang mulai waktu ini',
   recalc_marked_at    DATETIME NULL COMMENT 'Terakhir kali data terlambat diterima',
+  category            ENUM('SITE','LUAR_SITE') NOT NULL DEFAULT 'SITE' COMMENT 'SITE = sesi per shift, LUAR_SITE = sesi per perjalanan',
+  trip_max_hours      SMALLINT UNSIGNED NOT NULL DEFAULT 72 COMMENT 'LUAR_SITE: sesi ditutup otomatis setelah sekian jam',
   PRIMARY KEY (id),
   UNIQUE KEY imei (imei)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -108,6 +110,9 @@ CREATE TABLE IF NOT EXISTS timesheets (
   acc_manager_at             DATETIME NULL,
   reject_reason              VARCHAR(255) NULL,
   created_at                 TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  category                   ENUM('SITE','LUAR_SITE') NOT NULL DEFAULT 'SITE' COMMENT 'Kategori unit saat timesheet terbit',
+  is_trip                    TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = satu perjalanan, berdiri sendiri (tidak digabung per tanggal)',
+  daily_detail               JSON NULL COMMENT 'LUAR_SITE: rincian per tanggal & jarak; NULL = dihitung saat ditampilkan',
   PRIMARY KEY (id),
   UNIQUE KEY uq_ts_session (session_id),
   KEY idx_ts_date (timesheet_date),

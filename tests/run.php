@@ -6,10 +6,10 @@
  */
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
 date_default_timezone_set('Asia/Jakarta');
-require __DIR__ . '/../lib/ops.php';
-require __DIR__ . '/../lib/xlsx.php';
-require __DIR__ . '/../lib/timesheet_report.php';
-require __DIR__ . '/../lib/track.php';
+require_once __DIR__ . '/../lib/ops.php';
+require_once __DIR__ . '/../lib/xlsx.php';
+require_once __DIR__ . '/../lib/timesheet_report.php';
+require_once __DIR__ . '/../lib/track.php';
 
 $ok = 0;
 $bad = 0;
@@ -56,6 +56,9 @@ $cases = [
     [[239 => 1, 240 => 1, 2 => 0], 0, 'DIN2', 'IDLE', 'getar tapi hidrolik diam'],
     [[239 => 1, 240 => 0, 2 => 1], 0, 'DIN2', 'WORK', 'pressure switch aktif'],
     [[239 => 1, 240 => 1], 0, 'DIN2', 'WORK', 'I/O 2 tidak dikirim → fallback movement'],
+    [[239 => 1, 240 => 0, 2 => 1], 0, 'MOVE_OR_DIN2', 'WORK', 'truk diam, pompa menyala'],
+    [[239 => 1, 240 => 1, 2 => 0], 0, 'MOVE_OR_DIN2', 'WORK', 'truk bergerak, pompa mati'],
+    [[239 => 1, 240 => 0, 2 => 0], 0, 'MOVE_OR_DIN2', 'IDLE', 'truk diam, pompa mati'],
     [[], 0, 'MOVEMENT', 'OFF', 'tanpa I/O'],
 ];
 foreach ($cases as [$io, $spd, $src, $exp, $label]) {
@@ -124,6 +127,27 @@ $r = buildTrack([$g(0, 0), $g(10, 900, 'WORK', 0, 0), $g(20, 100)]);
 check('tanpa fix satelit diabaikan', $r['summary']['distance_m'], 100);
 $r = buildTrack([$g(0, 0), $g(3600, 2000), $g(3610, 2100)]);
 check('jeda data: jarak dipisah', [$r['summary']['distance_m'], $r['summary']['gap_distance_m'], $r['points'][1]['gap']], [100, 2000, true]);
+
+// ─────────────────────────────────────────────
+group('Lama mesin OFF & ACC harian');
+check('gabung rentang', rangesUnion([[5, 9], [0, 3], [3, 6]]), [[0, 9]]);
+check('potong rentang', rangesSubtract([[0, 10]], [[2, 4], [8, 20]]), [[0, 2], [4, 8]]);
+// sesi 0-100 & 300-400, mesin OFF 100-300
+$own = [[0, 100], [300, 400]];
+check('jeda antar sesi dihitung off', splitOffTime($own, [], [[100, 300]], []), ['off_sec' => 200, 'nodata_sec' => 0]);
+check('pemakaian operator lain dikeluarkan', splitOffTime($own, [[150, 250]], [[100, 150], [250, 300]], []), ['off_sec' => 100, 'nodata_sec' => 0]);
+check('tanpa data dipisah', splitOffTime($own, [], [[100, 120], [200, 300]], [[120, 200]]), ['off_sec' => 120, 'nodata_sec' => 80]);
+check('di luar sesi pertama & terakhir tidak dihitung', splitOffTime($own, [], [[-500, -1], [100, 300], [400, 900]], []), ['off_sec' => 200, 'nodata_sec' => 0]);
+check('mesin hidup terus → off 0', splitOffTime([[0, 100]], [], [], []), ['off_sec' => 0, 'nodata_sec' => 0]);
+$s = fn($id, $acc, $val = 'VALID') => ['id' => $id, 'approval_status' => $acc, 'validation_status' => $val, 'check_out_at' => 'x'];
+$a = dayApproval([$s(1, 'DRAFT'), $s(2, 'DRAFT')]);
+check('semua draft → ACC OPERATOR', [$a['next_stage'], $a['acc_ids'], $a['can_acc']], ['OPERATOR', [1, 2], true]);
+$a = dayApproval([$s(1, 'ACC_MANAGER'), $s(2, 'DRAFT')]);
+check('sesi susulan di-ACC sendiri', [$a['next_stage'], $a['acc_ids']], ['OPERATOR', [2]]);
+$a = dayApproval([$s(1, 'DRAFT'), $s(2, 'DRAFT', 'WAITING_DATA')]);
+check('ada yang belum valid → ACC dikunci', [$a['can_acc'], $a['blocked']], [false, 1]);
+$a = dayApproval([$s(1, 'ACC_MANAGER')]);
+check('selesai', [$a['next_stage'], $a['can_acc']], [null, false]);
 
 echo "\n$ok lulus, $bad gagal\n";
 exit($bad ? 1 : 0);

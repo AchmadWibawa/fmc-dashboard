@@ -1,8 +1,11 @@
 <?php
 /**
  * Data laporan timesheet (dipakai cetak PDF & export Excel agar isinya selalu sama).
- * Filter dari query string: from, to (Y-m-d), device_id, operator_code.
+ * Filter dari query string: from, to (Y-m-d), device_id, operator_code, category.
+ * 'days' = timesheet harian (lihat lib/timesheet_days.php), 'rows' = rincian sesinya.
  */
+require_once __DIR__ . '/timesheet_days.php';
+
 function timesheetReport(PDO $pdo, array $q): array
 {
     $from = preg_match('/^\d{4}-\d{2}-\d{2}$/', $q['from'] ?? '') ? $q['from'] : date('Y-m-d');
@@ -11,18 +14,19 @@ function timesheetReport(PDO $pdo, array $q): array
     $deviceId = isset($q['device_id']) && $q['device_id'] !== '' ? (int)$q['device_id'] : null;
     $opCode = trim((string)($q['operator_code'] ?? ''));
 
-    $sql = "SELECT t.*, d.name AS device_name, d.imei
-            FROM timesheets t JOIN devices d ON d.id = t.device_id
-            WHERE t.timesheet_date BETWEEN ? AND ? AND t.approval_status <> 'MERGED'";
+    $sql = TS_ROW_SELECT . " WHERE t.timesheet_date BETWEEN ? AND ? AND t.approval_status <> 'MERGED'";
     $params = [$from, $to];
     if ($deviceId) { $sql .= " AND t.device_id = ?"; $params[] = $deviceId; }
     if ($opCode !== '') { $sql .= " AND t.operator_code = ?"; $params[] = $opCode; }
+    $category = in_array($q['category'] ?? '', OPS_CATEGORIES, true) ? $q['category'] : '';
+    if ($category !== '') { $sql .= " AND t.category = ?"; $params[] = $category; }
     $sql .= " ORDER BY t.timesheet_date ASC, t.check_in_at ASC, t.id ASC";
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
-    $rows = $stmt->fetchAll();
+    $days = buildTimesheetDays($pdo, $stmt->fetchAll(), $unitDays);
+    $rows = array_merge([], ...array_column($days, 'sessions'));
 
-    $unitLabel = 'Semua Unit';
+    $unitLabel = ['' => 'Semua Unit', 'SITE' => 'Semua Unit Site', 'LUAR_SITE' => 'Semua Unit Luar Site'][$category];
     if ($deviceId) {
         $u = $pdo->prepare("SELECT name FROM devices WHERE id = ?");
         $u->execute([$deviceId]);
@@ -36,35 +40,64 @@ function timesheetReport(PDO $pdo, array $q): array
     }
 
     // Rekap per operator & per unit (operator gantian di 1 unit / operator pindah unit)
+    $zero = ['days' => 0, 'n' => 0, 'valid' => 0, 'hm' => 0, 'work' => 0, 'idle' => 0, 'off' => 0, 'nodata' => 0, 'distance' => 0];
     $byOp = [];
     $byUnit = [];
-    $sum = ['hm' => 0, 'work' => 0, 'idle' => 0];
-    foreach ($rows as $r) {
-        $hm = (int)$r['hm_delta_sec'];
-        $work = (int)$r['work_sec'];
-        $idle = (int)$r['idle_sec'];
-        $sum['hm'] += $hm; $sum['work'] += $work; $sum['idle'] += $idle;
-
-        $ok = $r['operator_code'];
-        $byOp[$ok] ??= ['name' => $r['operator_name'], 'n' => 0, 'valid' => 0, 'hm' => 0, 'work' => 0, 'idle' => 0, 'units' => []];
-        $byOp[$ok]['n']++;
-        $byOp[$ok]['hm'] += $hm; $byOp[$ok]['work'] += $work; $byOp[$ok]['idle'] += $idle;
-        $byOp[$ok]['units'][$r['device_name']] = true;
-        if ($r['validation_status'] === 'VALID') $byOp[$ok]['valid']++;
-
-        $uk = $r['device_name'];
-        $byUnit[$uk] ??= ['n' => 0, 'hm' => 0, 'work' => 0, 'idle' => 0, 'ops' => []];
-        $byUnit[$uk]['n']++;
-        $byUnit[$uk]['hm'] += $hm; $byUnit[$uk]['work'] += $work; $byUnit[$uk]['idle'] += $idle;
-        $byUnit[$uk]['ops'][operatorLabel($r['operator_code'], $r['operator_name'])] = true;
+    $sum = $zero;
+    foreach ($days as $d) {
+        $add = ['n' => $d['session_count'], 'valid' => $d['session_count'] - $d['blocked'], 'distance' => (int)$d['distance_m'],
+                'hm' => $d['hm_delta_sec'], 'work' => $d['work_sec'], 'idle' => $d['idle_sec']];
+        $ok = mb_strtoupper(trim($d['operator_code']));
+        $uk = $d['device_name'];
+        $byOp[$ok] ??= ['name' => $d['operator_name'], 'units' => [], 'dates' => []] + $zero;
+        $byUnit[$uk] ??= ['ops' => []] + $zero;
+        foreach ($add as $k => $v) {
+            $sum[$k] += $v;
+            $byOp[$ok][$k] += $v;
+            $byUnit[$uk][$k] += $v;
+        }
+        $byOp[$ok]['off'] += $d['off_sec'];
+        $byOp[$ok]['nodata'] += $d['nodata_sec'];
+        $byOp[$ok]['units'][$uk] = true;
+        // Jumlah hari = tanggal berbeda; perjalanan dihitung sebanyak tanggal yang dilalui
+        foreach ($d['is_trip'] ? array_column($d['sessions'][0]['parts'], 'date') : [$d['timesheet_date']] as $date) $byOp[$ok]['dates'][$date] = true;
+        $byOp[$ok]['days'] = count($byOp[$ok]['dates']);
+        $byUnit[$uk]['ops'][operatorLabel($d['operator_code'], $d['operator_name'])] = true;
+    }
+    // OFF per unit dihitung dari gabungan semua operator, supaya jeda yang sama tidak terhitung dua kali
+    foreach ($unitDays as $u) {
+        $byUnit[$u['device_name']]['off'] += $u['off_sec'];
+        $byUnit[$u['device_name']]['nodata'] += $u['nodata_sec'];
+        $sum['off'] += $u['off_sec'];
+        $sum['nodata'] += $u['nodata_sec'];
     }
 
-    return compact('from', 'to', 'deviceId', 'opCode', 'rows', 'unitLabel', 'opLabel', 'byOp', 'byUnit', 'sum');
+    return compact('from', 'to', 'deviceId', 'opCode', 'days', 'rows', 'unitLabel', 'opLabel', 'byOp', 'byUnit', 'sum');
 }
 
 function operatorLabel(string $code, ?string $name): string
 {
     return $code === 'UNASSIGNED' ? 'Tanpa Check-In (belum dikoreksi)' : "$code - $name";
+}
+
+/** Ringkasan status ACC harian, mis. "DRAFT" atau "DRAFT (1), ACC_MANAGER (13)" */
+function dayApprovalLabel(array $day): string
+{
+    $c = $day['approval_counts'];
+    if (count($c) === 1) return (string)array_key_first($c);
+    return implode(', ', array_map(fn($s, $n) => "$s ($n)", array_keys($c), $c));
+}
+
+/** Jam mulai–selesai satu potongan tanggal; akhir hari ditulis 24:00 */
+function partHours(array $p): string
+{
+    $end = substr($p['to'], 0, 10) !== $p['date'] ? '24:00' : substr($p['to'], 11, 5);
+    return substr($p['from'], 11, 5) . ' - ' . $end;
+}
+
+function kmLabel(?int $m): string
+{
+    return $m === null ? '-' : number_format($m / 1000, 1, ',', '.') . ' km';
 }
 
 /** Durasi detik → "j:mm" tanpa batas 24 jam */

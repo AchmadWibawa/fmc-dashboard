@@ -97,6 +97,11 @@
                         <option value="LAST_SEEN">Terakhir kirim</option>
                     </select>
                 </div>
+                <select id="deviceCategory" title="Kategori unit" class="w-full mb-1.5 text-xs bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5">
+                    <option value="">Semua kategori</option>
+                    <option value="SITE">Unit Site</option>
+                    <option value="LUAR_SITE">Unit Luar Site</option>
+                </select>
                 <p id="deviceListInfo" class="text-[11px] text-slate-500 mb-2"></p>
 
                 <div id="deviceList" class="space-y-2.5 overflow-y-auto max-h-[460px]">
@@ -227,13 +232,18 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 class="text-base font-bold text-white">Timesheet Operasional Alat Berat (Harian & Periodik)</h2>
-                    <p class="text-xs text-slate-400">HM dari Ignition On Counter FMC920 - ACC terkunci jika sesi belum lengkap / tidak valid</p>
+                    <p class="text-xs text-slate-400">HM dari Ignition On Counter FMC920 - Satu baris = satu operator, satu unit, satu hari (Unit Luar Site: satu perjalanan). ACC terkunci sampai semua sesinya valid</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-sm">
                     <label class="text-xs text-slate-400">Dari:</label>
                     <input type="date" id="tsFromDate" value="<?= date('Y-m-d') ?>" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5">
                     <label class="text-xs text-slate-400">s/d</label>
                     <input type="date" id="tsToDate" value="<?= date('Y-m-d') ?>" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5">
+                    <select id="tsCategoryFilter" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5">
+                        <option value="">Semua Kategori</option>
+                        <option value="SITE">Unit Site</option>
+                        <option value="LUAR_SITE">Unit Luar Site</option>
+                    </select>
                     <select id="tsDeviceFilter" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5">
                         <option value="">Semua Unit</option>
                     </select>
@@ -257,7 +267,7 @@
                             <th class="py-2.5 px-3">Operator</th>
                             <th class="py-2.5 px-3">Check-In / Out</th>
                             <th class="py-2.5 px-3">HM</th>
-                            <th class="py-2.5 px-3">Work / Idle</th>
+                            <th class="py-2.5 px-3" title="Off dihitung dari mulai sesi pertama s/d akhir sesi terakhir, termasuk jeda antar sesi">Work / Idle / Off</th>
                             <th class="py-2.5 px-3">Validasi</th>
                             <th class="py-2.5 px-3">Status & ACC</th>
                         </tr>
@@ -381,8 +391,8 @@
     <div id="corrModal" class="fixed inset-0 bg-black/75 hidden items-center justify-center z-50 p-4">
         <div class="bg-slate-800 border border-slate-700 rounded-xl p-6 w-full max-w-md space-y-3">
             <h3 class="text-lg font-bold text-white">Koreksi SPV - Timesheet Terblokir</h3>
-            <input type="hidden" id="corrId">
-            <p id="corrInfo" class="text-xs text-rose-300"></p>
+            <p id="corrInfo" class="text-xs text-rose-300 whitespace-pre-line"></p>
+            <div id="corrList" class="hidden max-h-40 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg p-2 space-y-1 text-xs"></div>
             <div id="corrOpFields" class="grid grid-cols-2 gap-2 hidden">
                 <div>
                     <label class="block text-xs text-slate-400 mb-1">NIK operator sebenarnya</label>
@@ -440,12 +450,25 @@
                 <input type="text" id="newDeviceImei" maxlength="20" placeholder="Contoh: 352093081234567" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
             </div>
             <div>
+                <label class="block text-xs text-slate-400 mb-1">Kategori Unit</label>
+                <select id="newDeviceCategory" onchange="onCategoryChange('new')" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+                    <option value="SITE">Unit Site (sesi per shift)</option>
+                    <option value="LUAR_SITE">Unit Luar Site (sesi per perjalanan)</option>
+                </select>
+            </div>
+            <div id="newTripBox" class="hidden">
+                <label class="block text-xs text-slate-400 mb-1">Batas lama perjalanan (jam)</label>
+                <input type="number" id="newDeviceTripHours" min="1" max="336" value="72" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+                <p class="text-[11px] text-slate-500 mt-1">Bila belum Check-Out setelah sekian jam, sesi ditutup otomatis. Bisa diubah kapan saja, termasuk untuk perjalanan yang sedang berlangsung.</p>
+            </div>
+            <div>
                 <label class="block text-xs text-slate-400 mb-1">Deteksi Kerja (WORK)</label>
                 <select id="newDeviceWorkSource" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
                     <option value="MOVEMENT">Akselerometer (Movement)</option>
                     <option value="DIN2">Pressure Switch hidrolik (DIN2)</option>
+                    <option value="MOVE_OR_DIN2">Bergerak atau pompa/PTO menyala (DIN2)</option>
                 </select>
-                <p class="text-[11px] text-slate-500 mt-1">Pilih DIN2 hanya bila pressure switch sudah terpasang di unit ini. Berlaku untuk data yang masuk setelah disimpan.</p>
+                <p class="text-[11px] text-slate-500 mt-1">Pilih pressure switch hanya bila sudah terpasang di unit ini. Berlaku untuk data yang masuk setelah disimpan.</p>
             </div>
             <p id="modalError" class="text-xs text-rose-400 hidden"></p>
             <div class="flex justify-end gap-2 pt-2">
@@ -469,12 +492,25 @@
                 <input type="text" id="editDeviceImei" maxlength="20" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
             </div>
             <div>
+                <label class="block text-xs text-slate-400 mb-1">Kategori Unit</label>
+                <select id="editDeviceCategory" onchange="onCategoryChange('edit')" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+                    <option value="SITE">Unit Site (sesi per shift)</option>
+                    <option value="LUAR_SITE">Unit Luar Site (sesi per perjalanan)</option>
+                </select>
+            </div>
+            <div id="editTripBox" class="hidden">
+                <label class="block text-xs text-slate-400 mb-1">Batas lama perjalanan (jam)</label>
+                <input type="number" id="editDeviceTripHours" min="1" max="336" value="72" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+                <p class="text-[11px] text-slate-500 mt-1">Bila belum Check-Out setelah sekian jam, sesi ditutup otomatis. Bisa diubah kapan saja, termasuk untuk perjalanan yang sedang berlangsung.</p>
+            </div>
+            <div>
                 <label class="block text-xs text-slate-400 mb-1">Deteksi Kerja (WORK)</label>
                 <select id="editDeviceWorkSource" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm">
                     <option value="MOVEMENT">Akselerometer (Movement)</option>
                     <option value="DIN2">Pressure Switch hidrolik (DIN2)</option>
+                    <option value="MOVE_OR_DIN2">Bergerak atau pompa/PTO menyala (DIN2)</option>
                 </select>
-                <p class="text-[11px] text-slate-500 mt-1">Pilih DIN2 hanya bila pressure switch sudah terpasang di unit ini. Berlaku untuk data yang masuk setelah disimpan.</p>
+                <p class="text-[11px] text-slate-500 mt-1">Pilih pressure switch hanya bila sudah terpasang di unit ini. Berlaku untuk data yang masuk setelah disimpan.</p>
             </div>
             <p id="editModalError" class="text-xs text-rose-400 hidden"></p>
             <div class="flex justify-end gap-2 pt-2">

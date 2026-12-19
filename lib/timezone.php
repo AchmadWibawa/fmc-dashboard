@@ -62,6 +62,8 @@ function changeTimezone(PDO $pdo, string $new): bool
         foreach ($cols as $table => $sets) $pdo->exec("UPDATE `$table` SET " . implode(', ', $sets));
         $pdo->exec("UPDATE timesheets SET timesheet_date = DATE(COALESCE(scan_check_in_at, check_in_at)) WHERE check_in_at IS NOT NULL");
 
+        $pdo->exec("UPDATE timesheets SET daily_detail = NULL"); // tengah malamnya bergeser, dihitung ulang saat dibaca
+
         // Jam yang tertulis di dalam catatan sistem ikut dikonversi agar tidak berbeda dengan kolomnya
         $upd = $pdo->prepare("UPDATE timesheets SET validation_note = ? WHERE id = ?");
         foreach ($pdo->query("SELECT id, validation_note FROM timesheets WHERE validation_note REGEXP '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'")->fetchAll() as $r) {

@@ -101,6 +101,24 @@ function closeAddModal() {
     document.getElementById("modalError").classList.add("hidden");
 }
 
+// Unit Luar Site: tampilkan batas perjalanan; truk yang diam dengan pompa/PTO menyala tetap WORK
+function onCategoryChange(prefix) {
+    var trip = document.getElementById(prefix + "DeviceCategory").value === "LUAR_SITE";
+    var source = document.getElementById(prefix + "DeviceWorkSource");
+    document.getElementById(prefix + "TripBox").classList.toggle("hidden", !trip);
+    if (trip && source.value === "MOVEMENT") source.value = "MOVE_OR_DIN2";
+    if (!trip && source.value === "MOVE_OR_DIN2") source.value = "MOVEMENT";
+}
+
+function unitSettingsFrom(prefix) {
+    var out = {
+        category: document.getElementById(prefix + "DeviceCategory").value,
+        work_source: document.getElementById(prefix + "DeviceWorkSource").value
+    };
+    if (out.category === "LUAR_SITE") out.trip_max_hours = document.getElementById(prefix + "DeviceTripHours").value;
+    return out;
+}
+
 async function saveDevice() {
     var name = document.getElementById("newDeviceName").value.trim();
     var imei = document.getElementById("newDeviceImei").value.trim();
@@ -109,7 +127,7 @@ async function saveDevice() {
     var res = await fetch("api/devices.php", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name, imei: imei, work_source: document.getElementById("newDeviceWorkSource").value })
+        body: JSON.stringify(Object.assign({ name: name, imei: imei }, unitSettingsFrom("new")))
     });
     var data = await res.json();
 
@@ -122,15 +140,21 @@ async function saveDevice() {
     document.getElementById("newDeviceName").value = "";
     document.getElementById("newDeviceImei").value = "";
     document.getElementById("newDeviceWorkSource").value = "MOVEMENT";
+    document.getElementById("newDeviceCategory").value = "SITE";
+    document.getElementById("newDeviceTripHours").value = 72;
+    onCategoryChange("new");
     closeAddModal();
     fetchDashboard();
 }
 
-function openEditModal(id, name, imei, workSource) {
-    document.getElementById("editDeviceId").value = id;
-    document.getElementById("editDeviceName").value = name;
-    document.getElementById("editDeviceImei").value = imei;
-    document.getElementById("editDeviceWorkSource").value = workSource || "MOVEMENT";
+function openEditModal(dev) {
+    document.getElementById("editDeviceId").value = dev.id;
+    document.getElementById("editDeviceName").value = dev.name;
+    document.getElementById("editDeviceImei").value = dev.imei;
+    document.getElementById("editDeviceCategory").value = dev.category || "SITE";
+    document.getElementById("editDeviceTripHours").value = dev.trip_max_hours || 72;
+    document.getElementById("editDeviceWorkSource").value = dev.work_source || "MOVEMENT";
+    document.getElementById("editTripBox").classList.toggle("hidden", dev.category !== "LUAR_SITE");
     document.getElementById("editModalError").classList.add("hidden");
     document.getElementById("editModal").classList.remove("hidden");
     document.getElementById("editModal").classList.add("flex");
@@ -151,7 +175,7 @@ async function updateDevice() {
     var res = await fetch("api/devices.php", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: id, name: name, imei: imei, work_source: document.getElementById("editDeviceWorkSource").value })
+        body: JSON.stringify(Object.assign({ id: id, name: name, imei: imei }, unitSettingsFrom("edit")))
     });
     var data = await res.json();
 

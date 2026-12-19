@@ -67,6 +67,7 @@ function logHmEvent(PDO $pdo, int $deviceId, int $hmSec, string $reason, string 
  *   - MOVEMENT : I/O 240 Movement dari akselerometer bawaan FMC920 (default)
  *   - DIN2     : I/O 2 dari pressure switch hidrolik (AIN1 dikonfigurasi sebagai DIN2);
  *                bila record tidak membawa I/O 2, kembali ke MOVEMENT
+ *   - MOVE_OR_DIN2 : bergerak ATAU DIN2 aktif (truk: pompa / PTO menyala saat unit diam)
  *  Travel (kecepatan > 3 km/j) selalu dihitung WORK.
  */
 function classifyStatus(array $io, int $speed, string $workSource): array
@@ -79,12 +80,15 @@ function classifyStatus(array $io, int $speed, string $workSource): array
         $status = 'OFF';
     } else {
         $working = ($workSource === 'DIN2' && $din2 !== null) ? ($din2 === 1) : ($movement === 1);
+        if ($workSource === 'MOVE_OR_DIN2' && $din2 === 1) $working = true;
         $status = ($working || $speed > 3) ? 'WORK' : 'IDLE';
     }
     return ['ignition' => $ignition, 'movement' => $movement, 'status' => $status];
 }
 
-const OPS_WORK_SOURCES = ['MOVEMENT', 'DIN2'];
+const OPS_WORK_SOURCES = ['MOVEMENT', 'DIN2', 'MOVE_OR_DIN2'];
+const OPS_CATEGORIES = ['SITE', 'LUAR_SITE'];
+const OPS_TRIP_MAX_HOURS = 336;          // batas tertinggi yang boleh diisi untuk satu perjalanan (14 hari)
 
 function opsSettings(PDO $pdo): array
 {
@@ -107,6 +111,13 @@ function sessionCutoffTs(array $settings, int $checkInTs): int
     }
     if ($checkInTs >= $end) $end = $checkInTs + OPS_OVERTIME_MAX_SEC; // lembur di luar shift
     return $end + 60 * max(0, (int)$settings['checkout_grace_min']);
+}
+
+/** Batas sesi menurut kategori unit: SITE ikut jam kerja, LUAR_SITE ikut batas lama perjalanan unit itu */
+function deviceCutoffTs(array $settings, array $dev, int $checkInTs): int
+{
+    if ($dev['category'] === 'LUAR_SITE') return $checkInTs + 3600 * max(1, (int)$dev['trip_max_hours']);
+    return sessionCutoffTs($settings, $checkInTs);
 }
 
 function deviceHmNow(PDO $pdo, int $deviceId): int
@@ -229,15 +240,20 @@ function issueTimesheet(PDO $pdo, array $sess, string $endAt, ?string $checkOutA
     $pdo->prepare("UPDATE operator_sessions SET hm_start_sec = ?, hm_end_sec = ?, work_sec = ?, idle_sec = ? WHERE id = ?")
         ->execute([$hmStart, $hmEnd, $stats['work_sec'], $stats['idle_sec'], $sess['id']]);
 
+    $st = $pdo->prepare("SELECT category FROM devices WHERE id = ?");
+    $st->execute([$dId]);
+    $category = $st->fetchColumn();
+
     $pdo->prepare("
         INSERT INTO timesheets
         (session_id, timesheet_date, device_id, operator_code, operator_name, check_in_at, check_out_at,
-         hm_start_sec, hm_end_sec, hm_delta_sec, work_sec, idle_sec, validation_status, validation_note, approval_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')
+         hm_start_sec, hm_end_sec, hm_delta_sec, work_sec, idle_sec, validation_status, validation_note, category, is_trip, approval_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')
         ON DUPLICATE KEY UPDATE id = id
     ")->execute([
         $sess['id'], date('Y-m-d', strtotime($sess['check_in_at'])), $dId, $sess['operator_code'], $sess['operator_name'],
         $sess['check_in_at'], $checkOutAt, $hmStart, $hmEnd, $hmDelta, $stats['work_sec'], $stats['idle_sec'], $valStatus, $valNote,
+        $category, (int)($category === 'LUAR_SITE' && $sess['operator_code'] !== 'UNASSIGNED'),
     ]);
 
     return ['hm_start_sec' => $hmStart, 'hm_end_sec' => $hmEnd, 'hm_delta_sec' => $hmDelta,
@@ -275,7 +291,7 @@ function refreshDraftTimesheet(PDO $pdo, int $timesheetId): void
             if ($status !== 'VALID' || $t['corrected_at'] === null) $note = $newNote;
         }
     }
-    $pdo->prepare("UPDATE timesheets SET hm_start_sec = ?, hm_end_sec = ?, hm_delta_sec = ?, work_sec = ?, idle_sec = ?, validation_status = ?, validation_note = ? WHERE id = ?")
+    $pdo->prepare("UPDATE timesheets SET hm_start_sec = ?, hm_end_sec = ?, hm_delta_sec = ?, work_sec = ?, idle_sec = ?, validation_status = ?, validation_note = ?, daily_detail = NULL WHERE id = ?")
         ->execute([$hmStart, $hmEnd, $hmEnd - $hmStart, $stats['work_sec'], $stats['idle_sec'], $status, $note, $timesheetId]);
 
     // Angka sesi memakai rentang scan aslinya (bisa berbeda dari timesheet gabungan / koreksi)
@@ -609,7 +625,7 @@ function finalizeWaitingTimesheets(PDO $pdo): void
 /**
  * Job penjaga (dipanggil listener tiap menit, endpoint timesheet, atau CLI):
  * 0. Unit yang menerima data terlambat → HM, pelanggaran & timesheet DRAFT dihitung ulang
- * 1. Sesi ACTIVE yang melewati jam shift + toleransi → INVALID_NO_CHECKOUT + timesheet BLOCKED_NO_CHECKOUT
+ * 1. Sesi ACTIVE yang melewati jam shift + toleransi (Unit Luar Site: batas lama perjalanan) → INVALID_NO_CHECKOUT + timesheet BLOCKED_NO_CHECKOUT
  * 2. Pelanggaran terbuka yang unitnya sudah mati / tidak kirim data / sudah ada check-in → ditutup
  * 3. Timesheet yang menunggu data device → diselesaikan bila datanya sudah masuk
  * Return jumlah sesi yang ditutup.
@@ -621,9 +637,10 @@ function runSessionGuard(PDO $pdo): int
     $closed = 0;
     $now = time();
 
-    $active = $pdo->query("SELECT id, device_id, check_in_at FROM operator_sessions WHERE status = 'ACTIVE' AND check_out_at IS NULL")->fetchAll();
+    $active = $pdo->query("SELECT s.id, s.device_id, s.check_in_at, d.category, d.trip_max_hours FROM operator_sessions s JOIN devices d ON d.id = s.device_id
+                           WHERE s.status = 'ACTIVE' AND s.check_out_at IS NULL")->fetchAll();
     foreach ($active as $a) {
-        $cutoff = sessionCutoffTs($settings, strtotime($a['check_in_at']));
+        $cutoff = deviceCutoffTs($settings, $a, strtotime($a['check_in_at']));
         if ($now < $cutoff) continue;
 
         $pdo->beginTransaction();
@@ -635,8 +652,9 @@ function runSessionGuard(PDO $pdo): int
                 $cutoffAt = date('Y-m-d H:i:s', $cutoff);
                 $pdo->prepare("UPDATE operator_sessions SET status = 'INVALID_NO_CHECKOUT', check_out_at = ?, notes = ? WHERE id = ?")
                     ->execute([$cutoffAt, 'Ditutup otomatis sistem: operator tidak Check-Out', $sess['id']]);
+                $limit = $a['category'] === 'LUAR_SITE' ? "batas perjalanan {$a['trip_max_hours']} jam" : "jam kerja + toleransi {$settings['checkout_grace_min']} mnt";
                 issueTimesheet($pdo, $sess, $cutoffAt, null, ['BLOCKED_NO_CHECKOUT',
-                    "Operator tidak Check-Out. Sesi ditutup otomatis pada $cutoffAt (jam kerja + toleransi {$settings['checkout_grace_min']} mnt)"]);
+                    "Operator tidak Check-Out. Sesi ditutup otomatis pada $cutoffAt ($limit)"]);
                 $closed++;
             }
             $pdo->commit();
