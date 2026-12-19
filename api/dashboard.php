@@ -9,8 +9,6 @@ const MAX_GAP_SEC = 600;
 
 $date      = $_GET['date'] ?? '';
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
-$deviceId  = isset($_GET['device_id']) && $_GET['device_id'] !== '' ? (int)$_GET['device_id'] : null;
-$statusFlt = $_GET['status'] ?? '';
 
 // Window harian: 00:00 s/d 24:00 tanggal terpilih (dipotong di "sekarang" bila hari ini)
 $dayStartTs = strtotime("$date 00:00:00");
@@ -25,18 +23,19 @@ $devices = $pdo->query("
     ORDER BY is_online DESC, last_seen_at DESC, id ASC
 ")->fetchAll();
 
+// FORCE INDEX: tanpa ini MySQL lebih lama memilih indeks daripada membacanya bila riwayat unit sudah panjang
 $latestStmt = $pdo->prepare("
-    SELECT * FROM telemetry_logs WHERE device_id = ?
+    SELECT * FROM telemetry_logs FORCE INDEX (idx_device_time_status) WHERE device_id = ?
     ORDER BY gps_time DESC, id DESC LIMIT 1
 ");
 // Posisi valid terakhir (tanpa GPS fix, device bisa mengirim 0,0)
 $posStmt = $pdo->prepare("
-    SELECT latitude, longitude FROM telemetry_logs
+    SELECT latitude, longitude FROM telemetry_logs FORCE INDEX (idx_device_time_status)
     WHERE device_id = ? AND (latitude <> 0 OR longitude <> 0)
     ORDER BY gps_time DESC, id DESC LIMIT 1
 ");
 $prevStmt = $pdo->prepare("
-    SELECT gps_time, status_label FROM telemetry_logs
+    SELECT gps_time, status_label FROM telemetry_logs FORCE INDEX (idx_device_time_status)
     WHERE device_id = ? AND gps_time < ?
     ORDER BY gps_time DESC, id DESC LIMIT 1
 ");
@@ -58,7 +57,7 @@ $lastSessStmt = $pdo->prepare("
     ORDER BY check_in_at DESC, id DESC LIMIT 1
 ");
 $hmBeforeStmt = $pdo->prepare("
-    SELECT hm_total_sec FROM telemetry_logs
+    SELECT hm_total_sec FROM telemetry_logs FORCE INDEX (idx_device_time_status)
     WHERE device_id = ? AND gps_time <= ? AND hm_total_sec IS NOT NULL
     ORDER BY gps_time DESC, id DESC LIMIT 1
 ");
@@ -165,32 +164,10 @@ foreach ($devices as $dev) {
     ];
 }
 
-$where = ["DATE(t.gps_time) = ?"];
-$params = [$date];
-if ($deviceId !== null) {
-    $where[] = "t.device_id = ?";
-    $params[] = $deviceId;
-}
-if (in_array($statusFlt, ['OFF', 'IDLE', 'WORK'], true)) {
-    $where[] = "t.status_label = ?";
-    $params[] = $statusFlt;
-}
-
-$logStmt = $pdo->prepare("
-    SELECT t.*, d.name AS device_name
-    FROM telemetry_logs t
-    JOIN devices d ON d.id = t.device_id
-    WHERE " . implode(' AND ', $where) . "
-    ORDER BY t.gps_time DESC, t.id DESC
-    LIMIT 200
-");
-$logStmt->execute($params);
-
 echo json_encode([
     'status' => 'ok',
     'date' => $date,
-    'devices' => $deviceSummaries,
-    'logs' => $logStmt->fetchAll()
+    'devices' => $deviceSummaries
 ]);
 
 function shiftDurations(?array $prev, array $points, int $start, int $end): array
@@ -222,13 +199,4 @@ function shiftDurations(?array $prev, array $points, int $start, int $end): arra
     $add($end);
 
     return $dur;
-}
-
-function formatDuration(int $seconds): string
-{
-    if ($seconds <= 0) return '0j 0m';
-    $h = intdiv($seconds, 3600);
-    $m = intdiv($seconds % 3600, 60);
-    $s = $seconds % 60;
-    return ($h > 0 ? "{$h}j " : "") . "{$m}m {$s}d";
 }

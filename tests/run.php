@@ -149,5 +149,11 @@ check('ada yang belum valid → ACC dikunci', [$a['can_acc'], $a['blocked']], [f
 $a = dayApproval([$s(1, 'ACC_MANAGER')]);
 check('selesai', [$a['next_stage'], $a['can_acc']], [null, false]);
 
+// rangesWithin: hanya rentang yang bersinggungan
+$r = [[0, 10], [20, 30], [40, 50]];
+check('rangesWithin tengah', rangesWithin($r, 25, 45), [[20, 30], [40, 50]]);
+check('rangesWithin batas tidak ikut', rangesWithin($r, 10, 20), []);
+check('rangesWithin kosong', rangesWithin([], 0, 5), []);
+
 echo "\n$ok lulus, $bad gagal\n";
 exit($bad ? 1 : 0);

@@ -53,8 +53,7 @@ CREATE TABLE IF NOT EXISTS telemetry_logs (
   record_hash          CHAR(40) NULL COMMENT 'Anti duplikat saat device mengirim ulang',
   PRIMARY KEY (id),
   UNIQUE KEY uq_device_record (device_id, record_hash),
-  KEY idx_device_time (device_id, gps_time),
-  KEY idx_imei_time (imei, gps_time),
+  KEY idx_device_time_status (device_id, gps_time, id, status_label),
   CONSTRAINT fk_device FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -75,6 +74,7 @@ CREATE TABLE IF NOT EXISTS operator_sessions (
   created_at    TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_session_device_date (device_id, check_in_at),
+  KEY idx_session_open (device_id, check_out_at),
   KEY idx_session_operator (operator_code, check_in_at),
   CONSTRAINT fk_session_device FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

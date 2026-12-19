@@ -4,6 +4,7 @@ require_once __DIR__ . '/../lib/ops.php';
 require_once __DIR__ . '/../lib/ingest.php';
 
 const GUARD_INTERVAL = 60;    // detik; job penutup sesi tanpa check-out / pelanggaran
+const RECALC_INTERVAL = 5;    // detik; cek unit yang perlu dihitung ulang (satu unit per giliran)
 
 const MAX_DATA_LEN = 65535;   // batas panjang data 1 paket
 const IDLE_TIMEOUT = 3900;    // detik; koneksi diam lebih lama dari ini ditutup
@@ -11,7 +12,9 @@ const IDLE_TIMEOUT = 3900;    // detik; koneksi diam lebih lama dari ini ditutup
 $listenIp = '0.0.0.0';
 $listenPort = 5027;
 
-$server = stream_socket_server("tcp://{$listenIp}:{$listenPort}", $errno, $errstr);
+// Antrean koneksi diperbesar (bawaan PHP 32) supaya banyak unit bisa menyambung bersamaan
+$server = stream_socket_server("tcp://{$listenIp}:{$listenPort}", $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
+    stream_context_create(['socket' => ['backlog' => 511]]));
 if (!$server) {
     die("Gagal membuka socket TCP: $errstr ($errno). Pastikan Traccar tidak memakai port {$listenPort}.\n");
 }
@@ -21,6 +24,7 @@ logLine("Teltonika TCP Listener aktif di {$listenIp}:{$listenPort}");
 $clients = [];
 $states = [];
 $lastGuard = 0;
+$nextRecalc = 0;
 logLine('Zona waktu: ' . tzLabel());
 
 while (true) {
@@ -73,11 +77,25 @@ while (true) {
         }
     }
 
+    // Hitung ulang data terlambat satu unit per giliran, supaya unit lain tetap dilayani di antaranya
+    if (time() >= $nextRecalc) {
+        $nextRecalc = time() + RECALC_INTERVAL;
+        try {
+            ensureDb($pdo);
+            if (processRecalcs($pdo, 1) > 0) {
+                logLine('Hitung ulang 1 unit selesai');
+                $nextRecalc = 0;   // langsung lanjut ke unit berikutnya setelah melayani koneksi
+            }
+        } catch (Throwable $e) {
+            logLine('ERROR hitung ulang: ' . $e->getMessage());
+        }
+    }
+
     if (time() - $lastGuard >= GUARD_INTERVAL) {
         $lastGuard = time();
         try {
             ensureDb($pdo);
-            $n = runSessionGuard($pdo);
+            $n = runSessionGuard($pdo, 0);
             if ($n > 0) logLine("Session guard: $n sesi ditutup otomatis (timesheet terblokir diterbitkan)");
         } catch (Throwable $e) {
             logLine('ERROR session guard: ' . $e->getMessage());

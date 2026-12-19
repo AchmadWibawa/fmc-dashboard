@@ -59,7 +59,7 @@ Lalu buka `http://localhost/fmc-dashboard/` dan tambahkan unit (nama + IMEI FMC9
 tidak ikut ke git, jadi password tidak pernah ter-upload.
 
 **Upgrade database lama:** jalankan file di `sql/migrations/` yang belum pernah dijalankan, berurutan
-sesuai nomornya. Database lokal saat ini sudah sampai `008`.
+sesuai nomornya. Database lokal saat ini sudah sampai `009`.
 
 ## Menjalankan listener
 

@@ -52,6 +52,21 @@ function rangesSubtract(array $base, array $cut): array
     return $base;
 }
 
+/** Rentang yang bersinggungan dengan [$from, $to]. $r harus urut dan tidak tumpang tindih (hasil rangesUnion). */
+function rangesWithin(array $r, int $from, int $to): array
+{
+    $lo = 0;
+    $hi = count($r);
+    while ($lo < $hi) { // pencarian biner: rentang pertama yang selesai sesudah $from
+        $mid = intdiv($lo + $hi, 2);
+        if ($r[$mid][1] <= $from) $lo = $mid + 1;
+        else $hi = $mid;
+    }
+    $out = [];
+    for ($n = count($r); $lo < $n && $r[$lo][0] < $to; $lo++) $out[] = $r[$lo];
+    return $out;
+}
+
 function rangesLength(array $r): int
 {
     return array_sum(array_map(fn($x) => $x[1] - $x[0], rangesUnion($r)));
@@ -78,24 +93,30 @@ function telemetryRanges(PDO $pdo, int $deviceId, int $from, int $to): array
     $q->execute([$deviceId, $at($from), $deviceId, $at($to)]);
     $edge = $q->fetch();
 
-    $q = $pdo->prepare("
-        SELECT g, st, nx, first_g FROM (
-            SELECT gps_time AS g, status_label AS st, LEAD(gps_time) OVER (ORDER BY gps_time, id) AS nx, MIN(gps_time) OVER () AS first_g
-            FROM telemetry_logs WHERE device_id = ? AND gps_time BETWEEN ? AND ?
-        ) x WHERE st = 'OFF' OR nx IS NULL OR TIMESTAMPDIFF(SECOND, g, nx) > " . OPS_STATUS_GAP_SEC . " ORDER BY g
-    ");
+    $q = $pdo->prepare("SELECT gps_time, status_label FROM telemetry_logs WHERE device_id = ? AND gps_time BETWEEN ? AND ? ORDER BY gps_time, id");
     $q->execute([$deviceId, $edge['a'] ?? $at($from), $edge['b'] ?? $at($to)]);
     $off = [];
     $noData = [];
     $first = null;
-    foreach ($q as $r) {
-        $first ??= strtotime($r['first_g']);
-        $start = strtotime($r['g']);
-        $next = $r['nx'] !== null ? strtotime($r['nx']) : max($to, $start);
+    $prev = null;
+    $isOff = false;
+    $add = function (int $start, int $next, bool $isOff) use (&$off, &$noData) {
         $hold = min($next, $start + OPS_STATUS_GAP_SEC);
-        if ($r['st'] === 'OFF') $off[] = [$start, $hold];
-        $noData[] = [$hold, $next];
+        if ($isOff) {
+            $k = count($off) - 1;
+            if ($k >= 0 && $off[$k][1] === $start) $off[$k][1] = $hold; // sambung dengan OFF sebelumnya
+            else $off[] = [$start, $hold];
+        }
+        if ($next > $hold) $noData[] = [$hold, $next];
+    };
+    while ($r = $q->fetch(PDO::FETCH_NUM)) {
+        $ts = strtotime($r[0]);
+        $first ??= $ts;
+        if ($prev !== null) $add($prev, $ts, $isOff);
+        $prev = $ts;
+        $isOff = $r[1] === 'OFF';
     }
+    if ($prev !== null) $add($prev, max($to, $prev), $isOff);
     if ($first === null) return ['off' => [], 'nodata' => [[$from, $to]]];
     $noData[] = [$from, $first]; // belum ada data sebelum record pertama (kosong bila sudah ada)
     return ['off' => rangesUnion($off), 'nodata' => rangesUnion($noData)];
@@ -150,15 +171,22 @@ function buildTimesheetDays(PDO $pdo, array $rows, ?array &$unitDays = null): ar
         $q = $pdo->prepare("SELECT t.id, t.check_in_at, COALESCE(t.check_out_at, s.check_out_at, t.check_in_at) AS end_at
                             FROM timesheets t LEFT JOIN operator_sessions s ON s.id = t.session_id
                             WHERE t.device_id = ? AND t.approval_status <> 'MERGED' AND t.check_in_at <= ?
-                            HAVING end_at >= ?");
+                            HAVING end_at >= ? ORDER BY t.check_in_at");
         $q->execute([$dId, date('Y-m-d H:i:s', $b), date('Y-m-d H:i:s', $a)]);
-        $unitRows[$dId] = $q->fetchAll();
+        $unitRows[$dId] = array_map(fn($t) => [...$range($t), (int)$t['id']], $q->fetchAll());
     }
     $split = function (array $sessions) use ($range, $tele, $unitRows): array {
         $dId = $sessions[0]['device_id'];
         $ids = array_flip(array_column($sessions, 'id'));
-        $others = array_map($range, array_filter($unitRows[$dId], fn($t) => !isset($ids[$t['id']])));
-        return splitOffTime(array_map($range, $sessions), $others, $tele[$dId]['off'], $tele[$dId]['nodata']);
+        $own = array_map($range, $sessions);
+        $from = min(array_column($own, 0));
+        $to = max(array_column($own, 1));
+        $others = [];
+        foreach ($unitRows[$dId] as [$a, $b, $id]) {
+            if ($a >= $to) break; // urut menurut jam mulai
+            if ($b > $from && !isset($ids[$id])) $others[] = [$a, $b];
+        }
+        return splitOffTime($own, $others, rangesWithin($tele[$dId]['off'], $from, $to), rangesWithin($tele[$dId]['nodata'], $from, $to));
     };
 
     $groups = [];

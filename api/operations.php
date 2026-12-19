@@ -152,7 +152,7 @@ function validDate(?string $v, string $fallback): string {
 try {
     // ───────────── GET: daftar timesheet periode ─────────────
     if ($method === 'GET' && $action === 'timesheet') {
-        try { runSessionGuard($pdo); } catch (Throwable $e) { error_log('session guard: ' . $e->getMessage()); }
+        try { runSessionGuard($pdo, 1); } catch (Throwable $e) { error_log('session guard: ' . $e->getMessage()); }
 
         $from = validDate($_GET['from'] ?? '', date('Y-m-d'));
         $to = validDate($_GET['to'] ?? '', $from);

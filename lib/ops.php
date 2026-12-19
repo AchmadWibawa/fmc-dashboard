@@ -128,18 +128,30 @@ function deviceHmNow(PDO $pdo, int $deviceId): int
 }
 
 /**
+ * Nilai $col pada record terakhir ($last) atau pertama yang memenuhi $when (syarat gps_time).
+ * Bila ada beberapa record di detik yang sama: nilai terbesar (terakhir) / terkecil (pertama).
+ * Sengaja tidak memakai "ORDER BY gps_time, $col": itu mengurutkan seluruh data unit, bukan sekadar membaca ujung indeks.
+ */
+function edgeRecord(PDO $pdo, int $deviceId, string $col, string $when, array $params, bool $last = true): ?array
+{
+    [$dir, $pick] = $last ? ['DESC', 'MAX'] : ['ASC', 'MIN'];
+    $st = $pdo->prepare("
+        SELECT l.gps_time, $pick(l.$col) AS val
+        FROM (SELECT gps_time FROM telemetry_logs WHERE device_id = ? AND $when AND $col IS NOT NULL ORDER BY gps_time $dir LIMIT 1) e
+        JOIN telemetry_logs l ON l.device_id = ? AND l.gps_time = e.gps_time
+        GROUP BY l.gps_time
+    ");
+    $st->execute([$deviceId, ...$params, $deviceId]);
+    return $st->fetch() ?: null;
+}
+
+/**
  * HM kumulatif unit pada waktu tertentu: record terakhir sebelum/sama dengan waktu itu,
  * atau angka kalibrasi manual bila kalibrasi dilakukan sesudah record tersebut. null = belum ada data.
  */
 function hmAt(PDO $pdo, int $deviceId, string $at): ?int
 {
-    $st = $pdo->prepare("
-        SELECT hm_total_sec, gps_time FROM telemetry_logs
-        WHERE device_id = ? AND gps_time <= ? AND hm_total_sec IS NOT NULL
-        ORDER BY gps_time DESC, hm_total_sec DESC LIMIT 1
-    ");
-    $st->execute([$deviceId, $at]);
-    $row = $st->fetch();
+    $row = edgeRecord($pdo, $deviceId, 'hm_total_sec', 'gps_time <= ?', [$at]);
 
     $st = $pdo->prepare("
         SELECT hm_after_sec FROM hm_adjustments
@@ -149,7 +161,7 @@ function hmAt(PDO $pdo, int $deviceId, string $at): ?int
     $st->execute([$deviceId, $at, $row ? $row['gps_time'] : '1000-01-01 00:00:00']);
     $adj = $st->fetchColumn();
     if ($adj !== false) return (int)$adj;
-    return $row ? (int)$row['hm_total_sec'] : null;
+    return $row ? (int)$row['val'] : null;
 }
 
 /** HM awal & akhir sebuah rentang. $fallback dipakai bila belum ada telemetri sama sekali. */
@@ -157,11 +169,8 @@ function hmRange(PDO $pdo, int $deviceId, string $from, string $to, int $fallbac
 {
     $start = hmAt($pdo, $deviceId, $from);
     if ($start === null) { // unit baru: data pertama masuk sesudah rentang dimulai
-        $st = $pdo->prepare("SELECT hm_total_sec FROM telemetry_logs WHERE device_id = ? AND gps_time BETWEEN ? AND ? AND hm_total_sec IS NOT NULL
-                             ORDER BY gps_time ASC, hm_total_sec ASC LIMIT 1");
-        $st->execute([$deviceId, $from, $to]);
-        $v = $st->fetchColumn();
-        $start = $v === false ? $fallback : (int)$v;
+        $first = edgeRecord($pdo, $deviceId, 'hm_total_sec', 'gps_time BETWEEN ? AND ?', [$from, $to], false);
+        $start = $first ? (int)$first['val'] : $fallback;
     }
     return [$start, max($start, hmAt($pdo, $deviceId, $to) ?? $start)];
 }
@@ -418,19 +427,13 @@ function rebuildHm(PDO $pdo, int $deviceId, ?string $from = null): array
 
     if ($from !== null) {
         // Lanjutkan dari record terakhir sebelum $from yang HM-nya sudah dihitung
-        $q = $pdo->prepare("SELECT gps_time, hm_total_sec FROM telemetry_logs WHERE device_id = ? AND gps_time < ? AND hm_total_sec IS NOT NULL
-                            ORDER BY gps_time DESC, hm_total_sec DESC LIMIT 1");
-        $q->execute([$deviceId, $from]);
-        if ($seed = $q->fetch()) {
+        if ($seed = edgeRecord($pdo, $deviceId, 'hm_total_sec', 'gps_time < ?', [$from])) {
             $since = $seed['gps_time'];
-            $total = (int)$seed['hm_total_sec'];
+            $total = (int)$seed['val'];
             $pdo->prepare("UPDATE telemetry_logs SET hm_total_sec = ? WHERE device_id = ? AND gps_time = ? AND hm_total_sec IS NULL")
                 ->execute([$total, $deviceId, $since]);
-            $q = $pdo->prepare("SELECT ignition_counter_sec FROM telemetry_logs WHERE device_id = ? AND gps_time <= ? AND ignition_counter_sec IS NOT NULL
-                                ORDER BY gps_time DESC, ignition_counter_sec DESC LIMIT 1");
-            $q->execute([$deviceId, $since]);
-            $v = $q->fetchColumn();
-            $lastCounter = $v === false ? null : (int)$v;
+            $c = edgeRecord($pdo, $deviceId, 'ignition_counter_sec', 'gps_time <= ?', [$since]);
+            $lastCounter = $c ? (int)$c['val'] : null;
             $q = $pdo->prepare("SELECT gps_time, status_label, engine_hours_sec, ignition FROM telemetry_logs WHERE device_id = ? AND gps_time = ?
                                 ORDER BY ignition_counter_sec DESC, id DESC LIMIT 1");
             $q->execute([$deviceId, $since]);
@@ -450,7 +453,14 @@ function rebuildHm(PDO $pdo, int $deviceId, ?string $from = null): array
         $total = ($a['is_reset'] && $lastCounter !== null) ? $lastCounter : (int)$a['hm_after_sec'];
     };
 
-    $upd = $pdo->prepare("UPDATE telemetry_logs SET hm_total_sec = ?, engine_hours_sec = ? WHERE id = ?");
+    // Ditulis per kelompok: data tertunda 2 hari bisa belasan ribu record
+    $changes = [];
+    $flush = function () use ($pdo, &$changes) {
+        if (!$changes) return;
+        $pdo->exec("UPDATE telemetry_logs l JOIN (VALUES " . implode(',', $changes) . ") v (id, hm, engine) ON v.id = l.id
+                    SET l.hm_total_sec = v.hm, l.engine_hours_sec = v.engine");
+        $changes = [];
+    };
     // Detik yang sama diurutkan menurut counter agar tidak terbaca sebagai "449 turun"
     $q = $pdo->prepare("SELECT id, gps_time, ignition, status_label, ignition_counter_sec, hm_total_sec, engine_hours_sec FROM telemetry_logs
                         WHERE device_id = ? AND gps_time > ? ORDER BY gps_time ASC, ignition_counter_sec ASC, id ASC");
@@ -470,7 +480,8 @@ function rebuildHm(PDO $pdo, int $deviceId, ?string $from = null): array
 
         $engine = engineDayStep($prev, $ts);
         if ($r['hm_total_sec'] === null || (int)$r['hm_total_sec'] !== $total || (int)$r['engine_hours_sec'] !== $engine) {
-            $upd->execute([$total, $engine, $r['id']]);
+            $changes[] = sprintf('ROW(%d,%d,%d)', $r['id'], $total, $engine);
+            if (count($changes) >= 500) $flush();
         }
         if ($counter !== null) $lastCounter = $counter;
         $lastTs = $ts;
@@ -478,6 +489,7 @@ function rebuildHm(PDO $pdo, int $deviceId, ?string $from = null): array
         $prev = ['gps_time' => $r['gps_time'], 'status_label' => $r['status_label'], 'engine_hours_sec' => $engine];
         $n++;
     }
+    $flush();
     foreach ($adjs as $a) $applyAdj($a); // kalibrasi setelah record terakhir
 
     $pdo->prepare("UPDATE devices SET hm_total_sec = ?, hm_last_counter_sec = ?, hm_last_gps_time = ?, hm_last_ignition = ? WHERE id = ?")
@@ -574,10 +586,11 @@ function refreshDeviceDrafts(PDO $pdo, int $deviceId, string $from): void
  * Data terlambat (device sempat offline lalu mengirim isi memorinya) → HM, pelanggaran, dan timesheet DRAFT
  * disusun ulang menurut jam kejadian. Return jumlah unit yang diproses.
  */
-function processRecalcs(PDO $pdo): int
+function processRecalcs(PDO $pdo, int $maxUnits = 1000): int
 {
     $done = 0;
-    $q = $pdo->prepare("SELECT id FROM devices WHERE recalc_from IS NOT NULL AND (recalc_marked_at IS NULL OR recalc_marked_at <= ?)");
+    $q = $pdo->prepare("SELECT id FROM devices WHERE recalc_from IS NOT NULL AND (recalc_marked_at IS NULL OR recalc_marked_at <= ?)
+                        ORDER BY recalc_marked_at, id LIMIT $maxUnits");
     $q->execute([date('Y-m-d H:i:s', time() - OPS_RECALC_QUIET_SEC)]);
     foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $dId) {
         $dId = (int)$dId;
@@ -630,9 +643,9 @@ function finalizeWaitingTimesheets(PDO $pdo): void
  * 3. Timesheet yang menunggu data device → diselesaikan bila datanya sudah masuk
  * Return jumlah sesi yang ditutup.
  */
-function runSessionGuard(PDO $pdo): int
+function runSessionGuard(PDO $pdo, int $maxRecalcs = 1000): int
 {
-    processRecalcs($pdo);
+    processRecalcs($pdo, $maxRecalcs);
     $settings = opsSettings($pdo);
     $closed = 0;
     $now = time();

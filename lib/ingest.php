@@ -156,8 +156,9 @@ function saveRecords(array $records, int $deviceId, string $imei, PDO $pdo): voi
         $settledTs = $settledAt ? strtotime($settledAt) : 0;
 
         $covers = operatorCovers($pdo, $deviceId, date('Y-m-d H:i:s', $records[0]['ts']));
+        // Dipanggil untuk setiap record: tanpa FORCE INDEX, MySQL lebih lama memilih indeks daripada membacanya (3,6 vs 0,2 ms)
         $prevRowStmt = $pdo->prepare("
-            SELECT gps_time, status_label, engine_hours_sec FROM telemetry_logs
+            SELECT gps_time, status_label, engine_hours_sec FROM telemetry_logs FORCE INDEX (idx_device_time_status)
             WHERE device_id = ? AND gps_time < ? ORDER BY gps_time DESC, id DESC LIMIT 1
         ");
         $cutStmt = $pdo->prepare("SELECT 1 FROM operator_sessions WHERE device_id = ? AND status = 'UNASSIGNED_VIOLATION' AND check_out_at = ? LIMIT 1");
