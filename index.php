@@ -45,6 +45,9 @@
             <button type="button" onclick="openScanModal()" class="bg-sky-600 hover:bg-sky-500 text-white font-medium px-4 py-1.5 rounded-lg text-sm transition">
                 Scan Check-In / Out
             </button>
+            <button type="button" onclick="openAlertModal()" title="Batas waktu peringatan unit berhenti mengirim data" class="bg-slate-700 hover:bg-slate-600 text-white font-medium px-4 py-1.5 rounded-lg text-sm transition">
+                Atur Peringatan
+            </button>
             <button type="button" onclick="openAddModal()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-4 py-1.5 rounded-lg text-sm transition">
                 + Tambah Device
             </button>
@@ -52,6 +55,9 @@
     </header>
 
     <main class="p-6 max-w-7xl mx-auto space-y-6">
+
+        <!-- Peringatan unit berhenti mengirim data (diisi renderSilenceAlert) -->
+        <div id="silenceAlert" class="hidden rounded-xl border p-4"></div>
 
         <!-- Grid Utama: Daftar Device + Peta & Detail Unit -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -301,6 +307,31 @@
     </main>
 
     <!-- Modal Scan Barcode & Cadangan Input Manual -->
+    <div id="alertModal" class="fixed inset-0 bg-black/75 hidden items-center justify-center z-50 p-4">
+        <form onsubmit="saveAlertLimits(event)" class="bg-slate-800 border border-slate-700 rounded-xl p-5 w-full max-w-md space-y-3">
+            <h3 class="font-semibold text-white">Peringatan Data Berhenti</h3>
+            <p class="text-xs text-slate-400">Unit ditandai bila tidak mengirim data lebih lama dari batas ini. Hanya tampilan, tidak mengubah HM atau timesheet.</p>
+            <?php foreach ([
+                ['alertOnMin', 'Mesin terakhir hidup (WORK / IDLE)', 'menit', 5, 1440],
+                ['alertOffHours', 'Mesin OFF, alat tidak tidur', 'jam', 1, 720],
+                ['alertSleepHours', 'Mesin OFF, alat sedang tidur (deep sleep)', 'jam', 1, 720],
+            ] as [$id, $label, $unit, $min, $max]): ?>
+            <label class="flex items-center justify-between gap-3 text-sm">
+                <span class="text-slate-300"><?= $label ?></span>
+                <span class="flex items-center gap-2 shrink-0">
+                    <input type="number" id="<?= $id ?>" min="<?= $min ?>" max="<?= $max ?>" step="1" required class="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-right">
+                    <span class="text-xs text-slate-400 w-10"><?= $unit ?></span>
+                </span>
+            </label>
+            <?php endforeach; ?>
+            <p id="alertModalError" class="text-xs text-rose-400 hidden"></p>
+            <div class="flex justify-end gap-2 pt-1">
+                <button type="button" onclick="closeModal('alertModal')" class="px-4 py-1.5 rounded-lg text-sm bg-slate-700 hover:bg-slate-600">Batal</button>
+                <button type="submit" class="px-4 py-1.5 rounded-lg text-sm bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Simpan</button>
+            </div>
+        </form>
+    </div>
+
     <div id="scanModal" class="fixed inset-0 bg-black/75 hidden items-center justify-center z-50 p-4">
         <div class="bg-slate-800 border border-slate-700 rounded-xl p-6 w-full max-w-lg space-y-4">
             <div class="flex items-center justify-between">

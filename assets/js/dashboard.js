@@ -79,6 +79,82 @@ async function saveWorkHours() {
     fetchDashboard();
 }
 
+// ── Peringatan unit berhenti mengirim data ──
+
+async function openAlertModal() {
+    document.getElementById("alertModalError").classList.add("hidden");
+    try {
+        var data = await (await fetch("api/settings.php")).json();
+        document.getElementById("alertOnMin").value = data.settings.alert_on_min;
+        document.getElementById("alertOffHours").value = data.settings.alert_off_hours;
+        document.getElementById("alertSleepHours").value = data.settings.alert_sleep_hours;
+        openModal("alertModal");
+    } catch (e) {
+        alert("Gagal memuat pengaturan peringatan.");
+    }
+}
+
+async function saveAlertLimits(ev) {
+    ev.preventDefault();
+    var err = document.getElementById("alertModalError");
+    try {
+        var res = await fetch("api/settings.php", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                alert_on_min: document.getElementById("alertOnMin").value,
+                alert_off_hours: document.getElementById("alertOffHours").value,
+                alert_sleep_hours: document.getElementById("alertSleepHours").value
+            })
+        });
+        var data = await res.json();
+        if (data.status !== "ok") throw new Error(data.message);
+        closeModal("alertModal");
+        fetchDashboard();
+    } catch (e) {
+        err.innerText = "Gagal menyimpan. Periksa lagi angkanya.";
+        err.classList.remove("hidden");
+    }
+}
+
+function renderSilenceAlert(devices, allSilent) {
+    var box = document.getElementById("silenceAlert");
+    var list = devices.filter(function(d) { return d.silence_alert; }).sort(function(a, b) {
+        return (a.silence_alert.mode === "ON" ? 0 : 1) - (b.silence_alert.mode === "ON" ? 0 : 1) || a.silence_alert.silent_sec - b.silence_alert.silent_sec;
+    });
+    if (!list.length) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+    }
+    var urgent = allSilent || list.some(function(d) { return d.silence_alert.mode === "ON"; });
+    box.className = "rounded-xl border p-4 " + (urgent ? "bg-rose-950/60 border-rose-600/60" : "bg-amber-950/50 border-amber-600/60");
+    var title = allSilent ? "Semua unit berhenti mengirim data. Periksa listener, server, atau jaringannya."
+        : list.length + " unit berhenti mengirim data";
+    var modes = { ON: "mesin hidup", OFF: "mesin OFF", SLEEP: "alat tidur" };
+    box.innerHTML = "<p class=\"font-semibold text-sm " + (urgent ? "text-rose-300" : "text-amber-300") + "\">" + title + "</p>" +
+        "<div class=\"flex flex-wrap gap-2 mt-2\">" + list.map(function(d) {
+            var a = d.silence_alert;
+            return "<button type=\"button\" data-id=\"" + d.id + "\" class=\"text-left text-xs px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border " +
+                (a.mode === "ON" ? "border-rose-500/50" : "border-amber-500/50") + "\"><strong class=\"text-white\">" + esc(d.name) + "</strong> " +
+                "<span class=\"text-slate-300\">" + fmtAge(a.silent_sec) + " (" + modes[a.mode] + ", sejak " + esc(a.since.substr(0, 16)) + ")</span></button>";
+        }).join("") + "</div>" +
+        (devices.length === 1 ? "<p class=\"text-xs text-slate-400 mt-2\">Baru ada satu unit, jadi periksa juga listener dan jaringannya.</p>" : "");
+    box.querySelectorAll("button[data-id]").forEach(function(btn) {
+        btn.onclick = function() {
+            var dev = cachedDevices.find(function(d) { return d.id === Number(btn.dataset.id); });
+            if (dev) selectDevice(dev);
+        };
+    });
+}
+
+function selectDevice(dev) {
+    if (trackDeviceId !== null && trackDeviceId !== dev.id) clearTrack();   // rute milik unit lain
+    selectedDeviceId = dev.id;
+    renderDeviceList(cachedDevices);
+    updateDetailPanel(dev, true);
+}
+
 async function saveTimezone() {
     var label = timezoneEl.options[timezoneEl.selectedIndex].text;
     if (!confirm("Ganti zona waktu ke " + label + "?\n\nSemua jam yang sudah tersimpan ikut dikonversi (contoh: 08:00 WIB menjadi 09:00 WITA), " +
@@ -152,6 +228,7 @@ async function fetchDashboard() {
     }
     syncTsDeviceFilterDropdown(cachedDevices);
     syncMarkers(cachedDevices);
+    renderSilenceAlert(cachedDevices, data.all_silent);
     renderDeviceList(cachedDevices);
     renderDailyRecap(cachedDevices);
 
@@ -270,12 +347,7 @@ function renderDeviceList(devices) {
 
         var card = document.createElement("div");
         card.className = "p-3 rounded-lg border cursor-pointer transition " + (isSelected ? "bg-slate-700/80 border-emerald-500" : "bg-slate-900/70 border-slate-700 hover:border-slate-500");
-        card.onclick = function() {
-            if (trackDeviceId !== null && trackDeviceId !== dev.id) clearTrack();   // rute milik unit lain
-            selectedDeviceId = dev.id;
-            renderDeviceList(cachedDevices);
-            updateDetailPanel(dev, true);
-        };
+        card.onclick = function() { selectDevice(dev); };
 
         card.innerHTML =
             "<div class=\"flex items-center justify-between gap-2\">" +

@@ -17,6 +17,10 @@ if ($method === 'POST') {
         'work_end'           => fn($v) => preg_match('/^\d{2}:\d{2}$/', $v) === 1,
         'checkout_grace_min' => fn($v) => ctype_digit($v) && (int)$v <= 720,
         'timezone'           => fn($v) => isset(APP_TIMEZONES[$v]),
+        // Batas peringatan unit berhenti mengirim data (lihat silenceAlert di lib/ops.php)
+        'alert_on_min'       => fn($v) => ctype_digit($v) && (int)$v >= 5 && (int)$v <= 1440,
+        'alert_off_hours'    => fn($v) => ctype_digit($v) && (int)$v >= 1 && (int)$v <= 720,
+        'alert_sleep_hours'  => fn($v) => ctype_digit($v) && (int)$v >= 1 && (int)$v <= 720,
     ];
 
     $save = [];

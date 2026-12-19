@@ -44,7 +44,8 @@ function sessionLineHtml(s) {
 // Device offline saat mesin hidup / data terlambat sedang diproses → angka di layar belum lengkap
 function lateDataHtml(dev) {
     var msg = dev.recalc_pending ? "Data terlambat masuk, sedang dihitung ulang..."
-        : dev.stalled_since ? "Data terhenti sejak " + dev.stalled_since + " (device offline, angka belum lengkap)" : "";
+        : dev.stalled_since ? "Data terhenti sejak " + dev.stalled_since + " (device offline, angka belum lengkap)"
+        : dev.silence_alert ? "Tidak mengirim data sejak " + dev.silence_alert.since : "";
     return msg ? "<div class=\"text-[11px] text-amber-400 mt-1\">" + esc(msg) + "</div>" : "";
 }
 
@@ -58,6 +59,12 @@ function fmtDur(sec) {
     sec = Math.max(0, Math.round(Number(sec || 0)));
     var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
     return (h > 0 ? h + "j " : "") + m + "m";
+}
+
+// Lama sejak suatu kejadian: "25m", "3j 10m", "2 hari 4j"
+function fmtAge(sec) {
+    var days = Math.floor(sec / 86400);
+    return days > 0 ? days + " hari " + Math.floor((sec % 86400) / 3600) + "j" : fmtDur(sec);
 }
 
 function activityCardsHtml(w) {

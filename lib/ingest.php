@@ -122,7 +122,7 @@ function saveRecords(array $records, int $deviceId, string $imei, PDO $pdo): voi
     $insert = $pdo->prepare("
         INSERT INTO telemetry_logs
         (device_id, imei, gps_time, latitude, longitude, altitude, angle, satellites, speed, ignition, movement, engine_hours_sec, ignition_counter_sec, hm_total_sec, status_label, raw_io, record_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UNHEX(?))
         ON DUPLICATE KEY UPDATE id = id
     ");
     // Detik yang sama diurutkan menurut counter agar tidak terbaca sebagai "449 turun"

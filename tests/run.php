@@ -155,5 +155,21 @@ check('rangesWithin tengah', rangesWithin($r, 25, 45), [[20, 30], [40, 50]]);
 check('rangesWithin batas tidak ikut', rangesWithin($r, 10, 20), []);
 check('rangesWithin kosong', rangesWithin([], 0, 5), []);
 
+// Peringatan unit berhenti mengirim data
+$set = ['alert_on_min' => '15', 'alert_off_hours' => '2', 'alert_sleep_hours' => '24'];
+$mode = fn(?string $st, int $sleep, ?int $silent) => silenceAlert($set, $st, $sleep, $silent === null ? null : 1000000 - $silent, 1000000)['mode'] ?? null;
+check('mesin hidup, diam 14 menit → wajar', $mode('WORK', 0, 14 * 60), null);
+check('mesin hidup, diam 15 menit → peringatan', $mode('IDLE', 0, 15 * 60), 'ON');
+check('OFF, diam 1 jam 59 menit → wajar', $mode('OFF', 0, 119 * 60), null);
+check('OFF, diam 2 jam → peringatan', $mode('OFF', 0, 7200), 'OFF');
+check('OFF & tidur, diam 10 jam → wajar', $mode('OFF', 3, 36000), null);
+check('OFF & tidur, diam 24 jam → peringatan', $mode('OFF', 3, 86400), 'SLEEP');
+check('belum pernah mengirim data', [$mode(null, 0, null), $mode(null, 0, 99999)], [null, null]);
+$u = fn(?string $st, int $sleep, int $silent) => ['alert' => silenceAlert($set, $st, $sleep, 1000000 - $silent, 1000000), 'silent_sec' => $silent];
+check('semua diam → server', allUnitsSilent($set, [$u('WORK', 0, 1000), $u('OFF', 0, 1010), $u('OFF', 3, 5000)]), true);
+check('satu masih mengirim → bukan server', allUnitsSilent($set, [$u('WORK', 0, 1000), $u('OFF', 0, 30)]), false);
+check('semua tidur wajar → tidak ada peringatan', allUnitsSilent($set, [$u('OFF', 3, 5000), $u('OFF', 3, 6000)]), false);
+check('satu unit saja tidak bisa dipastikan', allUnitsSilent($set, [$u('WORK', 0, 5000)]), false);
+
 echo "\n$ok lulus, $bad gagal\n";
 exit($bad ? 1 : 0);

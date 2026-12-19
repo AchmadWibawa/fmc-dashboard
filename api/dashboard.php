@@ -25,7 +25,7 @@ $devices = $pdo->query("
 
 // FORCE INDEX: tanpa ini MySQL lebih lama memilih indeks daripada membacanya bila riwayat unit sudah panjang
 $latestStmt = $pdo->prepare("
-    SELECT * FROM telemetry_logs FORCE INDEX (idx_device_time_status) WHERE device_id = ?
+    SELECT id, gps_time, latitude, longitude, speed, satellites, ignition, movement, status_label, raw_io FROM telemetry_logs FORCE INDEX (idx_device_time_status) WHERE device_id = ?
     ORDER BY gps_time DESC, id DESC LIMIT 1
 ");
 // Posisi valid terakhir (tanpa GPS fix, device bisa mengirim 0,0)
@@ -88,6 +88,7 @@ $windowSummary = function (int $dId, int $startTs, int $endTs) use ($prevStmt, $
 };
 
 $deviceSummaries = [];
+$silence = [];
 
 foreach ($devices as $dev) {
     $dId = (int)$dev['id'];
@@ -140,6 +141,11 @@ foreach ($devices as $dev) {
         ];
     }
 
+    $lastSeenTs = $dev['last_seen_at'] !== null ? strtotime($dev['last_seen_at']) : null;
+    $sleepMode = $latest ? (int)(json_decode((string)$latest['raw_io'], true)['200'] ?? 0) : 0;
+    $alert = silenceAlert($opsSettings, $latest ? $latest['status_label'] : null, $sleepMode, $lastSeenTs, time());
+    if ($latest && $lastSeenTs !== null) $silence[] = ['alert' => $alert, 'silent_sec' => time() - $lastSeenTs];
+
     $deviceSummaries[] = [
         'id' => $dId,
         'name' => $dev['name'],
@@ -153,6 +159,7 @@ foreach ($devices as $dev) {
         'trip_max_hours' => (int)$dev['trip_max_hours'],
         // Mesin hidup pada record terakhir tapi data berhenti masuk → device offline, angkanya belum lengkap
         'stalled_since' => ($latest && $latest['status_label'] !== 'OFF' && time() - strtotime($latest['gps_time']) > MAX_GAP_SEC) ? $latest['gps_time'] : null,
+        'silence_alert' => $alert,   // berhenti mengirim data melewati batas; null = wajar
         'recalc_pending' => $dev['recalc_from'] !== null,
         'position' => $position ?: null,
         'hm_total_sec' => $hmNow,
@@ -167,6 +174,7 @@ foreach ($devices as $dev) {
 echo json_encode([
     'status' => 'ok',
     'date' => $date,
+    'all_silent' => allUnitsSilent($opsSettings, $silence),
     'devices' => $deviceSummaries
 ]);
 

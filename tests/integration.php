@@ -325,7 +325,7 @@ for ($i = 0; $i < 25; $i++) {
 // edgeRecord: beberapa record di detik yang sama, dan HM yang belum dihitung dilewati
 $pdo->exec("INSERT INTO devices (name, imei) VALUES ('Edge', '990000000000001')");
 $eId = (int)$pdo->lastInsertId();
-$st = $pdo->prepare("INSERT INTO telemetry_logs (device_id, imei, gps_time, latitude, longitude, hm_total_sec, record_hash) VALUES (?, '990000000000001', ?, 0, 0, ?, ?)");
+$st = $pdo->prepare("INSERT INTO telemetry_logs (device_id, imei, gps_time, latitude, longitude, hm_total_sec, record_hash) VALUES (?, '990000000000001', ?, 0, 0, ?, UNHEX(?))");
 foreach ([['08:00:00', 120], ['08:00:00', 100], ['09:00:00', 300], ['09:00:00', 280], ['10:00:00', null]] as $i => [$jam, $hm]) $st->execute([$eId, "2026-01-01 $jam", $hm, sha1("edge$i")]);
 check('edgeRecord terakhir = nilai terbesar', (int)edgeRecord($pdo, $eId, 'hm_total_sec', 'gps_time <= ?', ['2026-01-01 11:00:00'])['val'], 300);
 check('edgeRecord pertama = nilai terkecil', (int)edgeRecord($pdo, $eId, 'hm_total_sec', 'gps_time >= ?', ['2026-01-01 00:00:00'], false)['val'], 100);
@@ -334,7 +334,7 @@ check('edgeRecord tanpa data', edgeRecord($pdo, $eId, 'hm_total_sec', 'gps_time 
 // Hitung ulang: lebih dari satu kelompok tulis (500 record), dan dibatasi satu unit per giliran
 $pdo->exec("INSERT INTO devices (name, imei) VALUES ('Batch A', '990000000000002'), ('Batch B', '990000000000003')");
 $ids = $pdo->query("SELECT id FROM devices WHERE imei IN ('990000000000002', '990000000000003') ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
-$st = $pdo->prepare("INSERT INTO telemetry_logs (device_id, imei, gps_time, latitude, longitude, ignition, status_label, ignition_counter_sec, record_hash) VALUES (?, 'x', ?, 0, 0, 1, 'WORK', ?, ?)");
+$st = $pdo->prepare("INSERT INTO telemetry_logs (device_id, imei, gps_time, latitude, longitude, ignition, status_label, ignition_counter_sec, record_hash) VALUES (?, 'x', ?, 0, 0, 1, 'WORK', ?, UNHEX(?))");
 $t0 = strtotime('2026-01-02 08:00:00');
 foreach ($ids as $id) {
     for ($i = 0; $i < 1203; $i++) $st->execute([$id, date('Y-m-d H:i:s', $t0 + $i * 10), 5000 + $i * 10, sha1("batch$id-$i")]);

@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS telemetry_logs (
   status_label         ENUM('OFF','IDLE','WORK') NOT NULL DEFAULT 'OFF',
   raw_io               JSON NULL,
   created_at           TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  record_hash          CHAR(40) NULL COMMENT 'Anti duplikat saat device mengirim ulang',
+  record_hash          BINARY(20) NULL COMMENT 'Anti duplikat saat device mengirim ulang (SHA-1 biner; tampilkan dengan HEX())',
   PRIMARY KEY (id),
   UNIQUE KEY uq_device_record (device_id, record_hash),
   KEY idx_device_time_status (device_id, gps_time, id, status_label),

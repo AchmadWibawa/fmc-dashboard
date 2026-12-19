@@ -92,11 +92,38 @@ const OPS_TRIP_MAX_HOURS = 336;          // batas tertinggi yang boleh diisi unt
 
 function opsSettings(PDO $pdo): array
 {
-    $s = ['work_start' => '08:00', 'work_end' => '16:00', 'checkout_grace_min' => '60', 'timezone' => APP_TIMEZONE_DEFAULT];
+    $s = ['work_start' => '08:00', 'work_end' => '16:00', 'checkout_grace_min' => '60', 'timezone' => APP_TIMEZONE_DEFAULT,
+          'alert_on_min' => '15', 'alert_off_hours' => '2', 'alert_sleep_hours' => '24'];
     foreach ($pdo->query("SELECT setting_key, setting_value FROM app_settings")->fetchAll() as $r) {
         $s[$r['setting_key']] = $r['setting_value'];
     }
     return $s;
+}
+
+/**
+ * Peringatan unit berhenti mengirim data. Batasnya mengikuti kondisi terakhir:
+ * ON (mesin hidup) alert_on_min, OFF alert_off_hours, SLEEP (OFF & device tidur, I/O 200 > 0) alert_sleep_hours.
+ * Patokannya kapan device terakhir terhubung, jadi unit yang sedang mengirim data tertunda tidak dianggap berhenti.
+ * null = masih wajar, atau unit belum pernah mengirim data.
+ */
+function silenceAlert(array $settings, ?string $lastStatus, int $sleepMode, ?int $lastSeenTs, int $now): ?array
+{
+    if ($lastSeenTs === null || $lastStatus === null) return null;
+    $mode = $lastStatus !== 'OFF' ? 'ON' : ($sleepMode > 0 ? 'SLEEP' : 'OFF');
+    $limit = ['ON' => 60 * (int)$settings['alert_on_min'], 'OFF' => 3600 * (int)$settings['alert_off_hours'], 'SLEEP' => 3600 * (int)$settings['alert_sleep_hours']][$mode];
+    $silent = $now - $lastSeenTs;
+    if ($silent < $limit) return null;
+    return ['mode' => $mode, 'since' => date('Y-m-d H:i:s', $lastSeenTs), 'silent_sec' => $silent];
+}
+
+/**
+ * Semua unit diam bersamaan → kemungkinan listener / server / jaringannya, bukan alatnya.
+ * $units = [['alert' => silenceAlert(), 'silent_sec' => int], ...] hanya unit yang pernah mengirim data.
+ */
+function allUnitsSilent(array $settings, array $units): bool
+{
+    if (count($units) < 2 || !array_filter(array_column($units, 'alert'))) return false;
+    return min(array_column($units, 'silent_sec')) >= 60 * (int)$settings['alert_on_min'];
 }
 
 /** Batas waktu sesi ACTIVE harus sudah check-out (unix ts) */
