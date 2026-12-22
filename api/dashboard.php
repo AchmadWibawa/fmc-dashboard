@@ -2,6 +2,7 @@
 header('Content-Type: application/json');
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../lib/ops.php';
+require_once __DIR__ . '/../lib/dash_cache.php';
 
 // Status (WORK/IDLE/OFF) hanya dianggap berlaku selama ini sejak record terakhir.
 // Harus LEBIH BESAR dari interval kirim device (lihat catatan konfigurasi).
@@ -13,6 +14,24 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
 // Window harian: 00:00 s/d 24:00 tanggal terpilih (dipotong di "sekarang" bila hari ini)
 $dayStartTs = strtotime("$date 00:00:00");
 $dayEndTs   = min(strtotime("$date 00:00:00 +1 day"), time());
+
+// Hasil yang masih baru dipakai bersama (lib/dash_cache.php). Satu permintaan saja yang menghitung,
+// permintaan lain di detik yang sama menunggu lalu memakai hasilnya.
+$cacheFile = dashCacheDir() . "/$date.json";
+$cacheFresh = function () use ($cacheFile): bool {
+    clearstatcache(true, $cacheFile);
+    return is_file($cacheFile) && time() - filemtime($cacheFile) < DASH_CACHE_TTL;
+};
+if ($cacheFresh() || (($cacheLock = @fopen(dashCacheDir() . "/$date.lock", 'c')) && flock($cacheLock, LOCK_EX) && $cacheFresh())) {
+    $cached = @file_get_contents($cacheFile);
+    if ($cached !== false && $cached !== '') {
+        header('X-Dash-Cache: HIT');
+        echo $cached;
+        exit;
+    }
+}
+$cacheGen = dashCacheGen();
+ob_start();
 
 $opsSettings = opsSettings($pdo);
 $devices = $pdo->query("
@@ -177,6 +196,14 @@ echo json_encode([
     'all_silent' => allUnitsSilent($opsSettings, $silence),
     'devices' => $deviceSummaries
 ]);
+
+$out = ob_get_clean();
+if (dashCacheGen() === $cacheGen && str_starts_with($out, '{"status":"ok"')) {
+    $tmp = $cacheFile . '.' . getmypid() . '.tmp';
+    if (@file_put_contents($tmp, $out) === false || !@rename($tmp, $cacheFile)) @unlink($tmp);
+}
+header('X-Dash-Cache: MISS');
+echo $out;
 
 function shiftDurations(?array $prev, array $points, int $start, int $end): array
 {

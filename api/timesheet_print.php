@@ -3,6 +3,7 @@ require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../lib/ops.php';
 require_once __DIR__ . '/../lib/timesheet_report.php';
 
+guardReportRange($_GET);
 $rep = timesheetReport($pdo, $_GET);
 ['from' => $from, 'to' => $to, 'opCode' => $opCode, 'days' => $days, 'rows' => $rows, 'unitLabel' => $unitLabel,
  'opLabel' => $opLabel, 'byOp' => $byOp, 'byUnit' => $byUnit] = $rep;

@@ -237,7 +237,7 @@
         <div class="bg-slate-800 rounded-xl border border-slate-700 p-5 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h2 class="text-base font-bold text-white">Timesheet Operasional Alat Berat (Harian & Periodik)</h2>
+                    <h2 class="text-base font-bold text-white">Timesheet Operasional (Harian & Periodik)</h2>
                     <p class="text-xs text-slate-400">HM dari Ignition On Counter FMC920 - Satu baris = satu operator, satu unit, satu hari (Unit Luar Site: satu perjalanan). ACC terkunci sampai semua sesinya valid</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-sm">

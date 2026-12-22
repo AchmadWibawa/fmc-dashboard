@@ -119,6 +119,32 @@ Dipilih di form tambah/edit unit. Unit lama otomatis menjadi Unit Site.
   atau "bergerak atau pompa/PTO menyala" untuk truk.
   Berlaku untuk data yang masuk setelah disimpan. Jangan pilih DIN2 bila switch belum terpasang: unit akan selalu terbaca IDLE.
 
+## Beban server
+
+- Dashboard hanya refresh otomatis (10 detik) saat tab-nya sedang dilihat; tab yang ditinggal tidak membebani server.
+- Hasil `api/dashboard.php` dipakai bersama semua pengguna selama 10 detik (`lib/dash_cache.php`, folder temp sistem).
+  Perubahan lewat aplikasi langsung tampil; data baru dari listener paling lambat 10 detik.
+- Tabel timesheet ikut refresh otomatis tiap 60 detik, dan langsung saat filter diganti atau setelah check-in/ACC.
+- Daftar timesheet, cetak PDF, dan export Excel maksimal 92 hari sekali tarik (`OPS_REPORT_MAX_DAYS` di `lib/ops.php`).
+
+## Kunci timesheet, arsip & penipisan data log
+
+- Saat ACC Manager, angka timesheet (lama OFF, tanpa data, rincian harian & jarak) **dikunci** di `timesheets.locked_detail`.
+  Timesheet ACC Manager yang lebih lama dikunci oleh `archive_logs.php` sebelum bulannya ditipiskan.
+- Data log lengkap disimpan **6 bulan** (setelan `log_keep_months`, 3-24). Sesudah itu bisa diarsipkan lalu ditipiskan:
+  ```
+  php server/archive_logs.php              # uji coba: hanya laporan, tidak mengubah apa pun
+  php server/archive_logs.php --execute    # arsipkan & tipiskan bulan yang memenuhi syarat
+  php server/archive_logs.php --restore=FILE.jsonl.gz   # kembalikan isi arsip
+  ```
+- Sebuah bulan hanya diproses bila semua timesheet-nya ACC Manager, tidak ada sesi terbuka, dan tidak ada data terlambat.
+  Arsip lengkap (`.jsonl.gz`) ditulis dan dicek dulu sebelum ada yang dihapus. Folder arsip bawaan:
+  `<induk folder web>/data/fmc_archive` (Laragon: `C:\laragon\data\fmc_archive`), bisa diganti `--dir` atau env `FMC_ARCHIVE_DIR`.
+  **Folder arsip wajib ikut backup.**
+- Yang disisakan: perubahan status, record pertama & terakhir tiap hari, minimal satu record tiap 4 menit, dan tiap menit saat bergerak.
+  Lama WORK/IDLE/OFF/tanpa data dan HM tidak berubah (dibuktikan per hari sebelum dihapus); rute lama jadi lebih kasar.
+- Jalankan di luar jam sibuk. Di server, jadwalkan misalnya sebulan sekali.
+
 ## Istilah penting
 
 | Istilah | Arti |

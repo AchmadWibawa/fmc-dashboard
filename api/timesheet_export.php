@@ -8,6 +8,7 @@ require_once __DIR__ . '/../lib/ops.php';
 require_once __DIR__ . '/../lib/timesheet_report.php';
 require_once __DIR__ . '/../lib/xlsx.php';
 
+guardReportRange($_GET);
 $rep = timesheetReport($pdo, $_GET);
 $jam = fn($sec) => round(((int)$sec) / 3600, 2);
 $km = fn($m) => $m === null ? null : round($m / 1000, 2);

@@ -3,6 +3,8 @@ header('Content-Type: application/json; charset=utf-8');
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../lib/ops.php';
 require_once __DIR__ . '/../lib/timesheet_days.php';
+require_once __DIR__ . '/../lib/dash_cache.php';
+dashCacheClearAfterWrite();
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $action = $_GET['action'] ?? '';
@@ -157,6 +159,7 @@ try {
         $from = validDate($_GET['from'] ?? '', date('Y-m-d'));
         $to = validDate($_GET['to'] ?? '', $from);
         if ($to < $from) [$from, $to] = [$to, $from];
+        if ($msg = reportRangeError($from, $to)) fail(400, $msg);
         $deviceId = isset($_GET['device_id']) && $_GET['device_id'] !== '' ? (int)$_GET['device_id'] : null;
         $statusFlt = trim((string)($_GET['approval_status'] ?? ''));
         $opFlt = trim((string)($_GET['operator_code'] ?? ''));
@@ -366,6 +369,8 @@ try {
         $in = implode(',', $ids);
         $pdo->prepare("UPDATE timesheets SET approval_status = ?, {$flow[$stage][0]} WHERE id IN ($in) AND approval_status = ?")
             ->execute(array_merge([$toStatus], $flow[$stage][1], [$fromStatus]));
+        // ACC terakhir: angka timesheet dikunci, tidak lagi bergantung pada data log (lihat lockTimesheets)
+        if ($toStatus === 'ACC_MANAGER') lockTimesheets($pdo, $ids);
         $pdo->commit();
 
         respond(200, ['status' => 'ok', 'message' => "Timesheet {$ref['timesheet_date']} (" . count($ids) . " sesi) di-ACC pada tahap {$stage}."]);

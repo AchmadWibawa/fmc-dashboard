@@ -72,6 +72,14 @@ function changeTimezone(PDO $pdo, string $new): bool
                 $r['validation_note']), $r['id']]);
         }
 
+        // Angka terkunci tetap; jam di dalamnya ikut digeser (pembagian per tanggal tetap mengikuti zona lama)
+        $upd = $pdo->prepare("UPDATE timesheets SET locked_detail = ? WHERE id = ?");
+        foreach ($pdo->query("SELECT id, locked_detail FROM timesheets WHERE locked_detail IS NOT NULL")->fetchAll() as $r) {
+            $upd->execute([preg_replace_callback('/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/',
+                fn($m) => (new DateTimeImmutable($m[0], new DateTimeZone('UTC')))->modify(sprintf('%+d hours', $shift))->format('Y-m-d H:i:s'),
+                $r['locked_detail']), $r['id']]);
+        }
+
         $pdo->prepare("REPLACE INTO app_settings (setting_key, setting_value) VALUES ('timezone', ?)")->execute([$new]);
         $pdo->commit();
     } catch (Throwable $e) {

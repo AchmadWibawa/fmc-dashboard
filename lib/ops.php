@@ -93,7 +93,8 @@ const OPS_TRIP_MAX_HOURS = 336;          // batas tertinggi yang boleh diisi unt
 function opsSettings(PDO $pdo): array
 {
     $s = ['work_start' => '08:00', 'work_end' => '16:00', 'checkout_grace_min' => '60', 'timezone' => APP_TIMEZONE_DEFAULT,
-          'alert_on_min' => '15', 'alert_off_hours' => '2', 'alert_sleep_hours' => '24'];
+          'alert_on_min' => '15', 'alert_off_hours' => '2', 'alert_sleep_hours' => '24',
+          'log_keep_months' => '6'];
     foreach ($pdo->query("SELECT setting_key, setting_value FROM app_settings")->fetchAll() as $r) {
         $s[$r['setting_key']] = $r['setting_value'];
     }
@@ -124,6 +125,18 @@ function allUnitsSilent(array $settings, array $units): bool
 {
     if (count($units) < 2 || !array_filter(array_column($units, 'alert'))) return false;
     return min(array_column($units, 'silent_sec')) >= 60 * (int)$settings['alert_on_min'];
+}
+
+/** Rentang tanggal terpanjang untuk daftar timesheet, cetak PDF, dan export Excel (sekitar 3 bulan) */
+const OPS_REPORT_MAX_DAYS = 92;
+
+/** Pesan bila rentang from..to (Y-m-d, from <= to) terlalu panjang; null = boleh */
+function reportRangeError(string $from, string $to): ?string
+{
+    $days = (int)((strtotime("$to 12:00") - strtotime("$from 12:00")) / 86400) + 1;
+    return $days > OPS_REPORT_MAX_DAYS
+        ? "Rentang tanggal maksimal " . OPS_REPORT_MAX_DAYS . " hari (dipilih $days hari). Untuk periode lebih panjang, tarik per 3 bulan."
+        : null;
 }
 
 /** Batas waktu sesi ACTIVE harus sudah check-out (unix ts) */

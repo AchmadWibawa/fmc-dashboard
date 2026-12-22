@@ -2,6 +2,8 @@
 header('Content-Type: application/json');
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../lib/ops.php';
+require_once __DIR__ . '/../lib/dash_cache.php';
+dashCacheClearAfterWrite();
 
 $method = $_SERVER['REQUEST_METHOD'];
 
@@ -21,6 +23,8 @@ if ($method === 'POST') {
         'alert_on_min'       => fn($v) => ctype_digit($v) && (int)$v >= 5 && (int)$v <= 1440,
         'alert_off_hours'    => fn($v) => ctype_digit($v) && (int)$v >= 1 && (int)$v <= 720,
         'alert_sleep_hours'  => fn($v) => ctype_digit($v) && (int)$v >= 1 && (int)$v <= 720,
+        // Masa simpan log lengkap sebelum boleh ditipiskan (server/archive_logs.php)
+        'log_keep_months'    => fn($v) => ctype_digit($v) && (int)$v >= 3 && (int)$v <= 24,
     ];
 
     $save = [];

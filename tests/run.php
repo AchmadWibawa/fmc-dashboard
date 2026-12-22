@@ -171,5 +171,52 @@ check('satu masih mengirim → bukan server', allUnitsSilent($set, [$u('WORK', 0
 check('semua tidur wajar → tidak ada peringatan', allUnitsSilent($set, [$u('OFF', 3, 5000), $u('OFF', 3, 6000)]), false);
 check('satu unit saja tidak bisa dipastikan', allUnitsSilent($set, [$u('WORK', 0, 5000)]), false);
 
+// Batas rentang laporan
+check('rentang 92 hari boleh', reportRangeError('2026-01-01', '2026-04-02'), null);
+check('rentang 93 hari ditolak', reportRangeError('2026-01-01', '2026-04-03') !== null, true);
+check('melewati pergantian zona/DST tetap dihitung per hari', reportRangeError('2026-03-01', '2026-05-31'), null);
+
+// Penipisan data log lama: lama WORK / IDLE / OFF / tanpa data harus tetap sama
+require_once __DIR__ . '/../lib/log_archive.php';
+$seq = function (array $spec): array {   // [[detik, status, speed], ...] → rows
+    return array_map(fn($x) => ['ts' => 1000000 + $x[0], 'status' => $x[1], 'speed' => $x[2] ?? 0], $spec);
+};
+$thinCheck = function (string $name, array $rows, ?int $maxKept = null) {
+    $flags = thinKeep($rows);
+    $kept = array_values(array_filter($rows, fn($i) => $flags[$i], ARRAY_FILTER_USE_KEY));
+    check("$name: lama status sama", statusCoverage($kept), statusCoverage($rows));
+    if ($maxKept !== null) check("$name: tersisa <= $maxKept dari " . count($rows), count($kept) <= $maxKept, true);
+};
+$work = [];
+for ($t = 0; $t < 8 * 3600; $t += 14) $work[] = [$t, 'WORK', 0];
+$thinCheck('kerja 8 jam tiap 14 dtk', $seq($work), 130);
+$mix = [];
+for ($t = 0; $t < 3600; $t += 14) $mix[] = [$t, ['WORK', 'WORK', 'IDLE', 'WORK', 'OFF'][intdiv($t, 700) % 5], 0];
+$thinCheck('status berganti-ganti', $seq($mix));
+$thinCheck('jeda data 20 menit di tengah', $seq([[0, 'WORK'], [14, 'WORK'], [28, 'WORK'], [1228, 'WORK'], [1242, 'WORK'], [1256, 'WORK']]));
+$thinCheck('jeda pas 600 dtk & 601 dtk', $seq([[0, 'OFF'], [60, 'OFF'], [660, 'OFF'], [720, 'OFF'], [1321, 'OFF'], [1380, 'OFF']]));
+$move = [];
+for ($t = 0; $t < 1800; $t += 10) $move[] = [$t, 'WORK', 40];
+$flags = thinKeep($seq($move));
+check('unit bergerak: tersisa sekitar 1 titik per menit', count(array_filter($flags)) >= 29 && count(array_filter($flags)) <= 32, true);
+$rnd = [];
+mt_srand(7);
+for ($t = 0, $i = 0; $i < 3000; $i++, $t += mt_rand(1, 900)) $rnd[] = [$t, ['WORK', 'IDLE', 'OFF'][mt_rand(0, 20) === 0 ? mt_rand(0, 2) : 0], mt_rand(0, 1) ? 0 : 20];
+$thinCheck('3000 record acak (jeda 1-900 dtk)', $seq($rnd));
+// Jam check-in / check-out: Work/Idle yang dihitung ulang dari log harus sama
+$sess = [];
+for ($t = 0; $t < 7200; $t += 13) $sess[] = [$t, $t < 2000 ? 'OFF' : ($t % 600 < 300 ? 'WORK' : 'IDLE'), 0];
+$rows = $seq($sess);
+$pins = [1000000 + 2250, 1000000 + 6001];
+$flags = thinKeep($rows, $pins);
+$kept = array_values(array_filter($rows, fn($i) => $flags[$i], ARRAY_FILTER_USE_KEY));
+check('work/idle sesi dari log tipis sama', windowStats($kept, $pins[0], $pins[1]), windowStats($rows, $pins[0], $pins[1]));
+check('tanpa penanda sesi bisa berbeda (alasan penanda dibuat)', windowStats(array_values(array_filter($rows, fn($i) => thinKeep($rows)[$i], ARRAY_FILTER_USE_KEY)), $pins[0], $pins[1]) !== windowStats($rows, $pins[0], $pins[1]), true);
+$hmRows = $seq([[0, 'WORK'], [14, 'WORK'], [28, 'WORK'], [42, 'WORK'], [56, 'WORK']]);
+foreach ($hmRows as $i => &$r) $r['hmnull'] = $i >= 3;
+unset($r);
+check('record terakhir sebelum HM berhenti terbaca disimpan', thinKeep($hmRows)[2], true);
+check('sidik arsip berbeda bila isi berbeda', archiveFingerprint([[1, 'ab']]) !== archiveFingerprint([[1, 'ac']]), true);
+
 echo "\n$ok lulus, $bad gagal\n";
 exit($bad ? 1 : 0);

@@ -27,5 +27,21 @@ document.getElementById("graceMin").addEventListener("change", saveWorkHours);
     } catch (e) {
         console.error("Init error:", e);
     }
-    setInterval(fetchDashboard, 10000);
+    setInterval(pollDashboard, 10000);
 })();
+
+// Refresh otomatis hanya saat tab dashboard sedang dilihat; begitu dibuka lagi langsung diperbarui
+var dashBusy = false, dashPolledAt = Date.now();
+async function pollDashboard() {
+    if (dashBusy || document.hidden) return;
+    dashBusy = true;
+    try {
+        await fetchDashboard(true);
+    } finally {
+        dashPolledAt = Date.now();
+        dashBusy = false;
+    }
+}
+document.addEventListener("visibilitychange", function() {
+    if (!document.hidden && Date.now() - dashPolledAt >= 10000) pollDashboard();
+});

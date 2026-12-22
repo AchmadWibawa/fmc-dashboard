@@ -9,6 +9,8 @@
  * dihitung sebelum data terlambat masuk, selisihnya akan salah terbaca sebagai mesin mati.
  * Unit Luar Site: satu perjalanan (check-in s/d check-out) = satu timesheet, boleh lebih dari 24 jam; rincian per
  * tanggalnya dari lib/trip.php.
+ * Timesheet ACC Manager dikunci (lockTimesheets): off/nodata, rincian harian & jarak, dan angka hariannya
+ * dibaca dari locked_detail, tidak dihitung ulang dari log (log lama bisa sudah ditipiskan).
  * Dipakai api/operations.php & lib/timesheet_report.php. Butuh lib/ops.php.
  */
 require_once __DIR__ . '/trip.php';
@@ -189,12 +191,28 @@ function buildTimesheetDays(PDO $pdo, array $rows, ?array &$unitDays = null): ar
         return splitOffTime($own, $others, rangesWithin($tele[$dId]['off'], $from, $to), rangesWithin($tele[$dId]['nodata'], $from, $to));
     };
 
+    // Angka harian terkunci dipakai hanya bila semua sesinya terkunci bersama (susunan sesinya sama)
+    $dayLock = function (array $list): ?array {
+        $ids = array_map('intval', array_column($list, 'id'));
+        sort($ids);
+        foreach ($list as $t) if (($t['_lock']['day']['ids'] ?? null) !== $ids) return null;
+        return $list[0]['_lock']['day'];
+    };
+
     $groups = [];
     $units = [];
     foreach ($rows as $t) {
-        $t['parts'] = loadTripDetail($pdo, $t);
-        unset($t['daily_detail']);
-        $t += $split([$t]);
+        $lock = isset($t['locked_detail']) ? json_decode($t['locked_detail'], true) : null;
+        if ($lock) {
+            $t['parts'] = $lock['parts'];
+            $t['off_sec'] = $lock['off_sec'];
+            $t['nodata_sec'] = $lock['nodata_sec'];
+            $t['_lock'] = $lock;
+        } else {
+            $t['parts'] = loadTripDetail($pdo, $t);
+        }
+        unset($t['daily_detail'], $t['locked_detail']);
+        if (!$lock) $t += $split([$t]);
         $groups[timesheetDayKey($t)][] = $t;
         $units[$t['timesheet_date'] . '|' . $t['device_id']][] = $t;
     }
@@ -206,6 +224,8 @@ function buildTimesheetDays(PDO $pdo, array $rows, ?array &$unitDays = null): ar
     foreach ($groups as $key => $list) {
         usort($list, fn($a, $b) => [$a['check_in_at'], $a['id']] <=> [$b['check_in_at'], $b['id']]);
         $parts = array_merge([], ...array_column($list, 'parts'));
+        $locked = $dayLock($list);
+        $list = array_map(fn($t) => array_diff_key($t, ['_lock' => 1]), $list);
         $days[] = [
             'key' => $key,
             'category' => $list[0]['category'],
@@ -226,7 +246,43 @@ function buildTimesheetDays(PDO $pdo, array $rows, ?array &$unitDays = null): ar
             'hm_delta_sec' => array_sum(array_column($list, 'hm_delta_sec')),
             'work_sec' => array_sum(array_column($list, 'work_sec')),
             'idle_sec' => array_sum(array_column($list, 'idle_sec')),
-        ] + $split($list) + dayApproval($list) + ['sessions' => $list];
+        ] + ($locked ? ['off_sec' => (int)$locked['off_sec'], 'nodata_sec' => (int)$locked['nodata_sec']] : $split($list))
+          + dayApproval($list) + ['sessions' => $list];
     }
     return $days;
+}
+
+/**
+ * Kunci angka timesheet harian yang SEMUA sesinya sudah ACC Manager (dipanggil saat ACC Manager & oleh
+ * server/archive_logs.php). $ids = sesi mana saja; seluruh sesi pada timesheet hariannya ikut dikunci.
+ * Hasil: jumlah sesi yang baru dikunci.
+ */
+function lockTimesheets(PDO $pdo, array $ids): int
+{
+    $ids = array_values(array_unique(array_map('intval', $ids)));
+    if (!$ids) return 0;
+    $keys = $pdo->query("SELECT DISTINCT timesheet_date, device_id, operator_code, IF(is_trip, id, 0) AS trip
+                         FROM timesheets WHERE id IN (" . implode(',', $ids) . ") AND approval_status <> 'MERGED'")->fetchAll();
+    $q = $pdo->prepare(TS_ROW_SELECT . " WHERE t.timesheet_date = ? AND t.device_id = ? AND t.operator_code = ?
+                        AND IF(t.is_trip, t.id, 0) = ? AND t.approval_status <> 'MERGED' ORDER BY t.check_in_at, t.id");
+    $upd = $pdo->prepare("UPDATE timesheets SET locked_at = NOW(), locked_detail = ? WHERE id = ? AND locked_at IS NULL AND approval_status = 'ACC_MANAGER'");
+    $done = 0;
+    foreach ($keys as $k) {
+        $q->execute([$k['timesheet_date'], $k['device_id'], $k['operator_code'], $k['trip']]);
+        $rows = $q->fetchAll();
+        if (!$rows || array_diff(array_column($rows, 'approval_status'), ['ACC_MANAGER'])) continue;
+        foreach (buildTimesheetDays($pdo, $rows) as $day) {
+            $dayIds = array_map('intval', array_column($day['sessions'], 'id'));
+            sort($dayIds);
+            foreach ($day['sessions'] as $s) {
+                if ($s['locked_at'] !== null) continue;
+                $upd->execute([json_encode([
+                    'off_sec' => (int)$s['off_sec'], 'nodata_sec' => (int)$s['nodata_sec'], 'parts' => $s['parts'],
+                    'day' => ['ids' => $dayIds, 'off_sec' => (int)$day['off_sec'], 'nodata_sec' => (int)$day['nodata_sec']],
+                ]), $s['id']]);
+                $done += $upd->rowCount();
+            }
+        }
+    }
+    return $done;
 }

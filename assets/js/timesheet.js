@@ -286,10 +286,23 @@ function reportQuery() {
     }).toString();
 }
 
+// Sama dengan OPS_REPORT_MAX_DAYS di lib/ops.php (server tetap memeriksa)
+var REPORT_MAX_DAYS = 92;
+function reportRangeOk() {
+    var from = document.getElementById("tsFromDate").value, to = document.getElementById("tsToDate").value;
+    if (!from || !to) return true;
+    var days = Math.abs(Date.parse(to) - Date.parse(from)) / 86400000 + 1;
+    if (days <= REPORT_MAX_DAYS) return true;
+    alert("Rentang tanggal maksimal " + REPORT_MAX_DAYS + " hari (dipilih " + Math.round(days) + " hari). Untuk periode lebih panjang, tarik per 3 bulan.");
+    return false;
+}
+
 function printTimesheetPdf() {
+    if (!reportRangeOk()) return;
     window.open("api/timesheet_print.php?" + reportQuery(), "_blank");
 }
 
 function exportTimesheetExcel() {
+    if (!reportRangeOk()) return;
     window.location.href = "api/timesheet_export.php?" + reportQuery();
 }

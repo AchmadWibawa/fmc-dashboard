@@ -202,7 +202,10 @@ function renderDailyRecap(devices) {
     }).join("");
 }
 
-async function fetchDashboard() {
+// poll = true untuk refresh otomatis: tabel timesheet cukup ikut diperbarui tiap TS_POLL_MS.
+// Panggilan lain (ganti tanggal, setelah check-in/ACC/edit) selalu memperbarui semuanya.
+var TS_POLL_MS = 60000, tsPolledAt = 0;
+async function fetchDashboard(poll) {
     var params = new URLSearchParams({
         date: document.getElementById("filterDate").value
     });
@@ -235,7 +238,10 @@ async function fetchDashboard() {
     var activeDev = cachedDevices.find(function(d) { return d.id === selectedDeviceId; });
     if (activeDev) updateDetailPanel(activeDev, false);
 
-    fetchTimesheets();
+    if (poll !== true || Date.now() - tsPolledAt >= TS_POLL_MS) {
+        tsPolledAt = Date.now();
+        fetchTimesheets();
+    }
 }
 
 var deviceOptionsKey = "";

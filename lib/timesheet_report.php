@@ -6,11 +6,28 @@
  */
 require_once __DIR__ . '/timesheet_days.php';
 
-function timesheetReport(PDO $pdo, array $q): array
+/** Periode laporan dari query string: [from, to], from <= to */
+function rangeOf(array $q): array
 {
     $from = preg_match('/^\d{4}-\d{2}-\d{2}$/', $q['from'] ?? '') ? $q['from'] : date('Y-m-d');
     $to   = preg_match('/^\d{4}-\d{2}-\d{2}$/', $q['to'] ?? '') ? $q['to'] : $from;
-    if ($to < $from) [$from, $to] = [$to, $from];
+    return $to < $from ? [$to, $from] : [$from, $to];
+}
+
+/** Hentikan cetak / export bila periodenya melebihi OPS_REPORT_MAX_DAYS */
+function guardReportRange(array $q): void
+{
+    if ($msg = reportRangeError(...rangeOf($q))) {
+        http_response_code(400);
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<p style="font-family:sans-serif;padding:1rem">' . htmlspecialchars($msg) . '</p>';
+        exit;
+    }
+}
+
+function timesheetReport(PDO $pdo, array $q): array
+{
+    [$from, $to] = rangeOf($q);
     $deviceId = isset($q['device_id']) && $q['device_id'] !== '' ? (int)$q['device_id'] : null;
     $opCode = trim((string)($q['operator_code'] ?? ''));
 
